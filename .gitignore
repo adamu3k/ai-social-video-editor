@@ -1,0 +1,20 @@
+# build output
+build/
+dist/
+dist-linux/
+*.spec.bak
+__pycache__/
+*.pyc
+# logs and local copies
+rebuild_log.txt
+*.log
+backup_before_claude/
+# local settings / keys never go in the repo
+settings.json
+approvals.json
+.env
+# videos made while testing
+*_social/
+*.mp4
+*.mkv
+*.mov
