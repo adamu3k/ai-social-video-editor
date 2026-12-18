@@ -109,4 +109,8 @@ jobs:
           Built from $(git rev-parse --short HEAD).
           EOF
           sed -i 's/^          //' notes.md
-          gh release create "v$V" files/* --title "AI Social Video Editor $V" --notes-file notes.md --latest
+          if gh release view "v$V" >/dev/null 2>&1; then   # re-run of a late job: just add its files
+            gh release upload "v$V" files/* --clobber
+          else
+            gh release create "v$V" files/* --title "AI Social Video Editor $V" --notes-file notes.md --latest
+          fi
