@@ -68,6 +68,16 @@ jobs:
           cat smoke.log
           grep -q "RESULT:" smoke.log
           ls test_social/SHORTS/*.mp4 test_social/FULL/*.mp4
+      - name: Window test on other Linux distros (Arch, Ubuntu 24.04)
+        if: matrix.name == 'linux'
+        timeout-minutes: 20
+        run: |
+          for img in archlinux:latest ubuntu:24.04; do
+            echo "::group::$img"
+            docker run --rm -v "$PWD/dist/AI Social Video Editor:/app:ro" -v "$PWD/scripts:/s:ro" \
+              "$img" bash /s/gui_check.sh /app
+            echo "::endgroup::"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

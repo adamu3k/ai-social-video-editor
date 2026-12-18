@@ -26,6 +26,24 @@ if sys.platform != "linux":
 
 a = Analysis(["app.py"], pathex=[str(ROOT)], binaries=binaries, datas=datas,
              hiddenimports=hiddenimports, excludes=excludes, noarchive=False)
+if sys.platform == "linux":
+    # Don't ship the build machine's own system libraries (C++ runtime, graphics, fonts,
+    # glib, X11/Wayland). Every desktop Linux already has them, and newer distros
+    # (Arch, Fedora...) crash at start when an old copy shadows theirs: Mesa's GPU
+    # drivers fail to load against an old libstdc++, and Qt WebEngine aborts.
+    # Copies bundled inside pip wheels (renamed with a hash, e.g. libxcb-5ddf6756.so)
+    # come from other folders and are kept.
+    import re
+    SYSTEM_LIB = re.compile(
+        r"^lib(stdc\+\+|gcc_s|GL|GLX|GLdispatch|EGL|OpenGL|gbm|drm|glapi|X11|X11-xcb|xcb[-\w]*|"
+        r"xkbcommon[-\w]*|xkbfile|wayland-[\w]+|fontconfig|freetype|harfbuzz|png16|"
+        r"glib-2\.0|gio-2\.0|gobject-2\.0|gmodule-2\.0|gthread-2\.0|pcre2?-?[\w]*|dbus-1|"
+        r"z|expat|ffi|Xext|Xrender|Xi|Xfixes|Xau|Xdmcp|bsd|md|selinux|mount|blkid|udev)\.so")
+    def from_system(src):
+        return src.startswith(("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/"))
+    dropped = [d for d, s, t in a.binaries if from_system(s) and SYSTEM_LIB.match(Path(d).name)]
+    a.binaries = [b for b in a.binaries if not (from_system(b[1]) and SYSTEM_LIB.match(Path(b[0]).name))]
+    print("not bundling system libraries:", ", ".join(sorted(dropped)))
 pyz = PYZ(a.pure)
 icon = str(ROOT / "assets" / ("icon.ico" if sys.platform == "win32" else "icon.png"))
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=NAME, console=False,
