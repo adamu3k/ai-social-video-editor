@@ -1,0 +1,8 @@
+faster-whisper>=1.1
+opencv-python-headless<5
+numpy
+anthropic>=0.70
+pywebview>=5.3
+# Linux uses Qt's web view (pip install "pywebview[qt]"); Windows uses Edge
+# WebView2 and macOS uses WebKit, which pywebview sets up on its own.
+pywebview[qt]>=5.3; sys_platform == "linux"

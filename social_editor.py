@@ -39,6 +39,10 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import languages
+import moments
+import styles
+
 # ---------------------------------------------------------------- platforms --
 
 PLATFORMS = {
@@ -226,17 +230,31 @@ def cut_silences(src, dst, segments, has_audio):
 
 # ------------------------------------------------------- 2. transcription --
 
-def transcribe(src, model_size, language):
+def transcribe(src, model_size, language, custom_model=None):
+    """Speech -> words with times. `language` is a code from languages.py
+    (en, en-gh, tw, gaa, ee, ...) or any Whisper language code."""
     import numpy as np
+    lang = languages.resolve(language)
+    if lang["engine"] == "khaya":
+        import ghana_asr
+        print(f"    {lang['label']}: Khaya AI Southern Ghana speech model "
+              f"(first time: downloads ~0.6 GB)")
+        words = ghana_asr.transcribe(src, lang["lang"], log=print)
+        print(f"    language: {lang['label']}, words: {len(words)}")
+        return words, lang["code"]
     from faster_whisper import WhisperModel
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vn", "-ac", "1",
                           "-ar", "16000", "-f", "f32le", "-"], capture_output=True).stdout
     audio = np.frombuffer(raw, dtype=np.float32)
+    model_id = custom_model or model_size
+    if lang["engine"] == "akan" and not custom_model:
+        model_id = languages.AKAN_MODEL
+        print("    Twi / Akan: Ghana NLP Whisper model (first time: downloads ~1.6 GB)")
 
     def go(device, ctype):
-        model = WhisperModel(model_size, device=device, compute_type=ctype)
-        segs, info = model.transcribe(audio, word_timestamps=True,
-                                      language=language, vad_filter=True)
+        model = WhisperModel(model_id, device=device, compute_type=ctype)
+        segs, info = model.transcribe(audio, word_timestamps=True, language=lang["lang"],
+                                      initial_prompt=lang["prompt"], vad_filter=True)
         return list(segs), info
     try:
         segs, info = go("cuda", "float16")
@@ -244,8 +262,54 @@ def transcribe(src, model_size, language):
         segs, info = go("cpu", "int8")
     words = [{"start": w.start, "end": w.end, "text": w.word.strip()}
              for s in segs for w in (s.words or []) if w.word.strip()]
-    print(f"    language: {info.language}, words: {len(words)}")
-    return words, info.language
+    shown = lang["label"] if lang["code"] != "auto" else info.language
+    print(f"    language: {shown}, words: {len(words)}")
+    return words, (lang["code"] if lang["code"] != "auto" else info.language)
+
+
+def translate_words(words, target="English", model=None):
+    """Captions in another language: Claude translates each phrase; the
+    translated words share out the phrase's time so the highlight still moves."""
+    try:
+        import anthropic
+    except ImportError:
+        return None
+    phrases = group_words(words, max_words=8, max_gap=0.8, max_len=4.0)
+    out = []
+    client = anthropic.Anthropic()
+    schema = {"type": "object", "additionalProperties": False, "required": ["lines"],
+              "properties": {"lines": {"type": "array", "items": {
+                  "type": "object", "additionalProperties": False, "required": ["i", "text"],
+                  "properties": {"i": {"type": "integer"}, "text": {"type": "string"}}}}}}
+    for b0 in range(0, len(phrases), 150):
+        batch = phrases[b0:b0 + 150]
+        lines = "\n".join(f"{b0 + k}: {' '.join(w['text'] for w in g)}" for k, g in enumerate(batch))
+        try:
+            resp = client.beta.messages.create(
+                model=model or AI_MODEL, max_tokens=16000,
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+                messages=[{"role": "user", "content":
+                           f"These numbered lines are speech-to-text captions from a video (they "
+                           f"may be Twi, Ga, Ewe, Pidgin, Hausa or another language, and may have "
+                           f"recognition mistakes). Translate each line into natural, short "
+                           f"{target} captions. Keep the numbering; one output line per input "
+                           f"line; keep names, 'Amen', 'Hallelujah' and similar as they are.\n\n"
+                           f"{lines}"}])
+            got = {d["i"]: d["text"] for d in json.loads(
+                next(b.text for b in resp.content if b.type == "text"))["lines"]}
+        except Exception as e:
+            print(f"    (translation failed: {str(e).splitlines()[0][:120]} - keeping the original words)")
+            return None
+        for k, g in enumerate(batch):
+            text = (got.get(b0 + k) or "").split()
+            if not text:
+                continue
+            a, b = g[0]["start"], g[-1]["end"]
+            step = (b - a) / len(text)
+            out += [{"start": a + i * step, "end": a + (i + 1) * step, "text": t}
+                    for i, t in enumerate(text)]
+    return out
 
 
 def sentences_from_words(words):
@@ -561,16 +625,7 @@ def ass_escape(s):
     return s.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def write_ass(words, title, title_secs, W, H, path, highlight="00FFFF"):
-    """Word-by-word highlighted captions + a title banner at the top.
-    Colours are ASS BGR hex: 00FFFF = yellow, 00D7FF = gold."""
-    vertical = H > W
-    size = int(min(W, H) * (0.075 if vertical else 0.06))
-    tsize = int(min(W, H) * (0.07 if vertical else 0.055))
-    margin_v = int(H * (0.28 if vertical else 0.08))
-    title_v = int(H * (0.12 if vertical else 0.06))
-    side = int(W * 0.07)
-    header = f"""[Script Info]
+ASS_HEAD = """[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
 PlayResY: {H}
@@ -579,19 +634,52 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{max(3, size // 12)},{max(2, size // 20)},2,{side},{side},{margin_v},1
-Style: Title,{FONT},{tsize},&H00000000,&H00000000,&H0000D7FF,&H0000D7FF,-1,0,0,0,100,100,0,0,3,{max(8, tsize // 4)},0,8,{side},{side},{title_v},1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+
+
+def write_ass(words, title, title_secs, W, H, path, style=None, offset=0.0):
+    """Captions in the chosen style (styles.py) + a title banner at the top."""
+    st = styles.get(style)
+    vertical = H > W
+    base = min(W, H) * (1.0 if vertical else 0.8)
+    size = int(base * st["size"])
+    tsize = int(min(W, H) * (0.07 if vertical else 0.055))
+    align, margin_v = {"low": (2, int(H * (0.28 if vertical else 0.08))),
+                       "middle": (5, 0),
+                       "bottom": (2, int(H * 0.06))}[st["pos"]]
+    title_v = int(H * (0.12 if vertical else 0.06))
+    side = int(W * 0.07)
+    karaoke = st["hl_mode"] == "karaoke"
+    prim, sec = (st["hl"], st["text"]) if karaoke else (st["text"], st["text"])
+    ow, sw = max(2, int(size * st["outline_w"])), int(size * st["shadow_w"])
+    header = ASS_HEAD.format(W=W, H=H) + (
+        f"Style: Cap,{st['font']},{size},{prim},{sec},{st['outline']},{st['back']},0,0,0,0,"
+        f"100,100,0,0,{st['border']},{ow},{sw},{align},{side},{side},{margin_v},1\n"
+        f"Style: Title,{st['font'] if st['font'] != 'Bebas Neue' else 'Anton'},{tsize},"
+        f"&H00000000,&H00000000,&H0000D7FF,&H0000D7FF,0,0,0,0,100,100,0,0,3,"
+        f"{max(8, tsize // 4)},0,8,{side},{side},{title_v},1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    up = (lambda s: s.upper()) if st["upper"] else (lambda s: s)
     lines = []
     if title:
         lines.append(f"Dialogue: 1,{ass_time(0)},{ass_time(title_secs)},Title,,0,0,0,,"
                      f"{{\\fad(250,350)}}{ass_escape(title.upper())}")
-    groups = group_words(words)
+    groups = group_words(words, max_words=st["max_words"])
+    hl = st["hl"].replace("&H00", "&H")
     for gi, g in enumerate(groups):
         next_start = groups[gi + 1][0]["start"] if gi + 1 < len(groups) else 1e9
+        g_end = min(g[-1]["end"] + 0.15, next_start)
+        if karaoke or st["hl_mode"] == "none":
+            if karaoke:
+                txt = " ".join(f"{{\\kf{max(1, int(round(((g[j + 1]['start'] if j + 1 < len(g) else x['end']) - x['start']) * 100)))}}}"
+                               f"{ass_escape(up(x['text']))}" for j, x in enumerate(g))
+                # lead-in so the fill starts when the first word does
+                txt = f"{{\\k0}}{txt}"
+            else:
+                txt = ass_escape(up(" ".join(x["text"] for x in g)))
+            lines.append(f"Dialogue: 0,{ass_time(g[0]['start'])},{ass_time(g_end)},Cap,,0,0,0,,"
+                         f"{{\\fad(80,80)}}{txt}")
+            continue
         for i, w in enumerate(g):
             end = g[i + 1]["start"] if i + 1 < len(g) else w["end"] + 0.15
             end = min(end, next_start)          # never overlap the next phrase
@@ -599,13 +687,40 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 continue
             parts = []
             for j, x in enumerate(g):
-                t = ass_escape(x["text"].upper())
-                parts.append(f"{{\\c&H{highlight}&\\fscx108\\fscy108}}{t}{{\\r}}"
-                             if j == i else t)
-            pop = "" if i else "{\\t(0,80,\\fscx110\\fscy110)\\t(80,160,\\fscx100\\fscy100)}"
+                t = ass_escape(up(x["text"]))
+                if j != i:
+                    parts.append(t)
+                elif st["hl_mode"] == "glow":
+                    parts.append(f"{{\\c{hl}&\\3c{hl}&\\blur4\\fscx110\\fscy110}}{t}{{\\r}}")
+                else:
+                    parts.append(f"{{\\c{hl}&\\fscx108\\fscy108}}{t}{{\\r}}")
+            pop = "{\\t(0,80,\\fscx110\\fscy110)\\t(80,160,\\fscx100\\fscy100)}" \
+                if st["pop"] and i == 0 else ""
             lines.append(f"Dialogue: 0,{ass_time(w['start'])},{ass_time(end)},Cap,,0,0,0,,"
                          f"{pop}{' '.join(parts)}")
     Path(path).write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_end_ass(W, H, secs, text, handle, path, style=None, has_logo=False):
+    """Text for the generated end screen: a big line and your @handle."""
+    st = styles.get(style)
+    big = int(min(W, H) * 0.11)
+    small = int(min(W, H) * 0.05)
+    y_big = int(H * (0.62 if has_logo else 0.45))
+    header = ASS_HEAD.format(W=W, H=H) + (
+        f"Style: Big,Anton,{big},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,"
+        f"100,100,0,0,1,{max(3, big // 14)},{max(2, big // 24)},5,40,40,0,1\n"
+        f"Style: Small,Poppins Bold,{small},{st['hl'] if st['hl'] != '&H00FFFFFF' else '&H0000D7FF'},"
+        f"&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,{max(2, small // 14)},0,5,40,40,0,1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    ev = [f"Dialogue: 0,{ass_time(0.15)},{ass_time(secs)},Big,,0,0,0,,"
+          f"{{\\an5\\pos({W // 2},{y_big})\\fad(250,200)\\fscx80\\fscy80\\t(0,220,\\fscx100\\fscy100)}}"
+          f"{ass_escape((text or 'Thanks for watching').upper())}"]
+    if handle:
+        ev.append(f"Dialogue: 0,{ass_time(0.5)},{ass_time(secs)},Small,,0,0,0,,"
+                  f"{{\\an5\\pos({W // 2},{y_big + int(big * 1.25)})\\fad(300,200)}}"
+                  f"{ass_escape(handle)}")
+    Path(path).write_text(header + "\n".join(ev) + "\n", encoding="utf-8")
 
 # --------------------------------------------------------- 5. face track --
 
@@ -675,11 +790,13 @@ def slice_track(track, a, b):
 
 # ------------------------------------------------------------ 6. render --
 
-def build_video_filter(src_w, src_h, W, H, track, workdir, tag, ass_file):
+def build_video_filter(src_w, src_h, W, H, track, workdir, tag, inp="0:v", out="vb"):
+    """Reshape the picture to W x H (follow the face, or blurred-background fit).
+    Ends in [out]; captions, logo and end screen are added by render()."""
     tgt_ar, src_ar = W / H, src_w / src_h
-    tail = (f",ass={ass_file}" if ass_file else "") + ",setsar=1,format=yuv420p[v]"
+    tail = f",setsar=1[{out}]"
     if abs(tgt_ar - src_ar) < 0.01:
-        return f"[0:v]scale={W}:{H}" + tail
+        return f"[{inp}]scale={W}:{H}" + tail
     if track:
         if src_ar > tgt_ar:
             cw, ch = int(src_h * tgt_ar) // 2 * 2, src_h
@@ -692,31 +809,39 @@ def build_video_filter(src_w, src_h, W, H, track, workdir, tag, ass_file):
             first = first or (x, y)
             cmds.append(f"{t:.2f} crop x {x}, crop y {y};")
         (workdir / f"crop_{tag}.cmd").write_text("\n".join(cmds), encoding="utf-8")
-        return (f"[0:v]sendcmd=f=crop_{tag}.cmd,crop={cw}:{ch}:{first[0]}:{first[1]},"
+        return (f"[{inp}]sendcmd=f=crop_{tag}.cmd,crop={cw}:{ch}:{first[0]}:{first[1]},"
                 f"scale={W}:{H}" + tail)
-    # no face: whole frame on top of a blurred, zoomed copy of itself
-    return (f"[0:v]split[a][b];"
-            f"[a]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,"
+    return fit_blurred(inp, W, H, out)
+
+
+def fit_blurred(inp, W, H, out):
+    """Whole picture on top of a blurred, zoomed copy of itself."""
+    return (f"[{inp}]split[{out}a][{out}b];"
+            f"[{out}a]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,"
             f"crop={W // 4}:{H // 4},boxblur=8:2,eq=brightness=-0.08,"
-            f"scale={W}:{H}[bg];"
-            f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2" + tail)
+            f"scale={W}:{H},setsar=1[{out}bg];"
+            f"[{out}b]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[{out}fg];"
+            f"[{out}bg][{out}fg]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
 
 
-def audio_graph(has_audio, music, length):
-    """Audio part of the filter graph, ending in [a]. Music (input 1) is looped,
-    faded in/out, set to its volume and, if duck is on, pushed down while the
-    video's own sound (speech) plays."""
+def audio_graph(has_audio, music, length, total=None):
+    """Audio part of the filter graph, ending in [a]. `total` (with an end
+    screen) pads the video's sound with silence to the full length. Music is
+    looped, faded in/out, set to its volume and, if duck is on, pushed down
+    while the video's own sound (speech) plays."""
+    total = total or length
     norm = "loudnorm=I=-14:TP=-1:LRA=11"
+    pad = f",apad=whole_dur={total:.3f}" if total > length + 0.01 else ""
+    mi = music.get("input", 1) if music else 1
     if not music:
-        return f"[0:a]{norm}[a]" if has_audio else None
-    fade_out = max(0.0, length - 2.0)
-    m = (f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+        return f"[0:a]aformat=sample_rates=48000{pad},{norm}[a]" if has_audio else None
+    fade_out = max(0.0, total - 2.0)
+    m = (f"[{mi}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
          f"volume={music['volume']:.3f},afade=t=in:d=1.0,"
-         f"afade=t=out:st={fade_out:.2f}:d=2.0")
+         f"afade=t=out:st={fade_out:.2f}:d=2.0,atrim=0:{total:.3f}")
     if not has_audio:
         return f"{m},{norm}[a]"
-    v = "[0:a]aformat=sample_rates=48000:channel_layouts=stereo"
+    v = f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo{pad}"
     if music["duck"]:
         return (f"{v},asplit=2[vo][sc];{m}[mu];"
                 f"[mu][sc]sidechaincompress=threshold=0.005:ratio=20:attack=15:release=400[md];"
@@ -724,34 +849,107 @@ def audio_graph(has_audio, music, length):
     return f"{v}[vo];{m}[mu];[vo][mu]amix=inputs=2:duration=first:normalize=0,{norm}[a]"
 
 
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
+def logo_chain(idx, W, H, pos, size_pct, opacity, base, out, scale_w=None):
+    """Put the logo (input idx) on [base] -> [out]."""
+    lw = int(scale_w or W * size_pct / 100) // 2 * 2
+    m = int(min(W, H) * 0.035)
+    xy = {"top-left": (f"{m}", f"{m}"), "top-right": (f"W-w-{m}", f"{m}"),
+          "bottom-left": (f"{m}", f"H-h-{m}"), "bottom-right": (f"W-w-{m}", f"H-h-{m}"),
+          "center": ("(W-w)/2", "(H-h)/2"), "end": ("(W-w)/2", f"H*0.40-h")}[pos]
+    return (f"[{idx}:v]format=rgba,scale={lw}:-2,colorchannelmixer=aa={opacity:.2f}[lg{out}];"
+            f"[{base}][lg{out}]overlay={xy[0]}:{xy[1]}:format=auto[{out}]")
+
+
 def render(platform, src, meta, a, b, track, words, title, title_secs,
-           workdir, out_path, captions, music=None):
+           workdir, out_path, captions, music=None, brand=None, style=None):
+    """brand: {logo, logo_pos, logo_size, logo_opacity,
+               end: {mode: 'card'|'file', file, text, handle, secs}}"""
     kind, W, H, max_s, label = PLATFORMS[platform]
+    brand = brand or {}
+    end = brand.get("end") or {}
+    end_secs = float(end.get("secs") or 0) if end.get("mode") else 0.0
     length = b - a
-    if max_s and length > max_s:
-        b, length = a + max_s, max_s
+    if max_s and length + end_secs > max_s:            # the end screen counts too
+        length = max(1.0, max_s - end_secs)
+        b = a + length
+    total = length + end_secs
     tag = f"{platform}_{int(a * 10)}"
     clip_words = [{"start": w["start"] - a, "end": w["end"] - a, "text": w["text"]}
                   for w in words if w["start"] >= a and w["start"] < b] if captions else []
     ass_file = f"sub_{tag}.ass"
-    write_ass(clip_words, title, title_secs, W, H, workdir / ass_file)
-    vf = build_video_filter(meta["w"], meta["h"], W, H, slice_track(track, a, b),
-                            workdir, tag, ass_file)
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-ss", f"{a:.3f}", "-t", f"{length:.3f}",
-           "-i", str(Path(src).resolve())]
+    write_ass(clip_words, title, title_secs, W, H, workdir / ass_file, style)
+
+    inputs = ["-ss", f"{a:.3f}", "-t", f"{length:.3f}", "-i", str(Path(src).resolve())]
+    n_in = 1
     if music:
-        cmd += ["-stream_loop", "-1", "-i", str(Path(music["path"]).resolve())]
-    ag = audio_graph(meta["audio"], music, length)
-    cmd += ["-filter_complex", vf + (f";{ag}" if ag else ""), "-map", "[v]"]
+        inputs += ["-stream_loop", "-1", "-i", str(Path(music["path"]).resolve())]
+        music = dict(music, input=n_in)
+        n_in += 1
+    logo_in = None
+    if brand.get("logo"):
+        inputs += ["-i", str(Path(brand["logo"]).resolve())]
+        logo_in, n_in = n_in, n_in + 1
+
+    g = [build_video_filter(meta["w"], meta["h"], W, H, slice_track(track, a, b),
+                            workdir, tag, "0:v", "vb")]
+    cur = "vb"
+    if logo_in is not None and brand.get("logo_pos", "top-right") != "end-only":
+        g.append(logo_chain(logo_in, W, H, brand.get("logo_pos", "top-right"),
+                            float(brand.get("logo_size", 12)),
+                            float(brand.get("logo_opacity", 90)) / 100, cur, "vl"))
+        cur = "vl"
+    g.append(f"[{cur}]ass=filename={ass_file}:fontsdir=fonts,fps=30,format=yuv420p,setsar=1[vm]")
+    vout = "vm"
+    if end_secs:
+        # background: your image / video, or the last moment of the clip, blurred
+        if end["mode"] == "file" and end.get("file"):
+            f = str(Path(end["file"]).resolve())
+            if f.lower().endswith(IMAGE_EXT):
+                inputs += ["-loop", "1", "-framerate", "30", "-t", f"{end_secs:.3f}", "-i", f]
+            else:
+                inputs += ["-t", f"{end_secs:.3f}", "-i", f]
+            g.append(fit_blurred(f"{n_in}:v", W, H, "ve0"))
+        else:
+            last = workdir / f"last_{tag}.jpg"
+            run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(a, b - 0.3):.3f}", "-i",
+                 str(Path(src).resolve()), "-frames:v", "1", str(last)])
+            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{end_secs:.3f}", "-i", str(last.resolve())]
+            g.append(f"[{n_in}:v]scale={W // 4}:{H // 4}:force_original_aspect_ratio=increase,"
+                     f"crop={W // 4}:{H // 4},boxblur=6:2,eq=brightness=-0.25:saturation=0.8,"
+                     f"scale={W}:{H},setsar=1[ve0]")
+        n_in += 1
+        cur = "ve0"
+        if end["mode"] == "card":
+            if logo_in is not None:
+                g.append(logo_chain(logo_in, W, H, "end", 0, 1.0, cur, "ve1",
+                                    scale_w=min(W, H) * 0.34))
+                cur = "ve1"
+            end_ass = f"end_{tag}.ass"
+            write_end_ass(W, H, end_secs, end.get("text"), end.get("handle"),
+                          workdir / end_ass, style, has_logo=logo_in is not None)
+            g.append(f"[{cur}]ass=filename={end_ass}:fontsdir=fonts[ve2]")
+            cur = "ve2"
+        g.append(f"[{cur}]fps=30,format=yuv420p,setsar=1,trim=duration={end_secs:.3f},"
+                 f"setpts=PTS-STARTPTS[ve]")
+        g.append("[vm][ve]concat=n=2:v=1:a=0[vc]")
+        vout = "vc"
+    ag = audio_graph(meta["audio"], music, length, total)
+    graph = ";".join(g) + (f";{ag}" if ag else "")
+    script = workdir / f"graph_{tag}.txt"
+    script.write_text(graph, encoding="utf-8")
+    cmd = ["ffmpeg", "-y", "-hide_banner", *inputs, "-/filter_complex", script.name,
+           "-map", f"[{vout}]"]
     if ag:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    cmd += ["-t", f"{length:.3f}"]
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "20",
+    cmd += ["-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
             "-profile:v", "high", "-r", "30", "-movflags", "+faststart",
             str(out_path.resolve())]
     run(cmd, cwd=workdir)
-    note = f"  (trimmed to {max_s}s - platform limit)" if max_s and (b - a) >= max_s and kind == "full" else ""
-    print(f"    [ok] {label:26s} {length:5.1f}s -> {out_path.parent.name}/{out_path.name}{note}")
+    note = f"  (trimmed to {max_s}s - platform limit)" if max_s and total >= max_s - 0.01 and kind == "full" else ""
+    print(f"    [ok] {label:26s} {total:5.1f}s -> {out_path.parent.name}/{out_path.name}{note}")
 
 # ------------------------------------------------------------- posts.md --
 
@@ -803,7 +1001,34 @@ def main(argv=None):
                     help="keep music at the same level even while someone talks")
     ap.add_argument("--no-tracking", action="store_true", help="no face tracking (blurred fit)")
     ap.add_argument("--model", default="small", help="Whisper: tiny, base, small, medium, large-v3")
-    ap.add_argument("--language", default=None, help="speech language code, e.g. en, ha, fr")
+    ap.add_argument("--speech-model", help="your own faster-whisper model (Hugging Face id or folder)")
+    ap.add_argument("--language", default=None,
+                    help="spoken language: auto, en, en-gh (Ghanaian English), en-ng, tw (Twi), "
+                         "gaa (Ga), ee (Ewe), fat (Fante), ada (Dangme), nzi (Nzema), ha, yo, "
+                         "sw, fr or any Whisper code")
+    ap.add_argument("--captions-in", default="",
+                    help='write the captions in another language, e.g. "English" (uses Claude)')
+    ap.add_argument("--content", default="auto",
+                    choices=["auto", "talk", "gameplay", "church", "music", "funny"],
+                    help="what kind of video it is: tells the moment finder what to look for")
+    ap.add_argument("--moments", default="",
+                    help="highlights to look for, comma separated: " + ", ".join(moments.KINDS))
+    ap.add_argument("--caption-style", default=styles.DEFAULT, choices=list(styles.STYLES),
+                    help="look of the captions")
+    ap.add_argument("--logo", help="your logo (PNG with a transparent background is best)")
+    ap.add_argument("--logo-pos", default="top-right",
+                    choices=["top-right", "top-left", "bottom-right", "bottom-left", "end-only"])
+    ap.add_argument("--logo-size", type=float, default=12, help="logo width, %% of the video width")
+    ap.add_argument("--logo-opacity", type=float, default=90, help="logo opacity, %%")
+    ap.add_argument("--end-screen", choices=["none", "card", "file"], default="none",
+                    help="card: your logo + text over the last moment, blurred; file: your own "
+                         "image or short video (--end-file)")
+    ap.add_argument("--end-file", help="end screen image or video")
+    ap.add_argument("--end-text", default="Thanks for watching", help="end card big text")
+    ap.add_argument("--end-handle", default="", help='end card small line, e.g. "@mychannel - Follow for more"')
+    ap.add_argument("--end-secs", type=float, default=4, help="end screen length, seconds")
+    ap.add_argument("--music-credit", default="",
+                    help="credit line added to every caption (needed for Creative Commons music)")
     ap.add_argument("--silence-db", type=float, default=-35, help="silence threshold dB")
     ap.add_argument("--min-silence", type=float, default=0.5, help="shortest pause to cut, s")
     ap.add_argument("--list", action="store_true", help="list platforms and exit")
@@ -829,6 +1054,19 @@ def main(argv=None):
     outdir = Path(a.out) if a.out else src.resolve().parent / f"{src.stem}_social"
     workdir = outdir / ".work"
     workdir.mkdir(parents=True, exist_ok=True)
+
+    for f, what in ((a.logo, "logo"), (a.end_file if a.end_screen == "file" else None, "end screen")):
+        if f and not Path(f).exists():
+            sys.exit(f"{what} file not found: {f}")
+    if a.end_screen == "file" and not a.end_file:
+        sys.exit("end screen: choose an image or video file (--end-file)")
+    shutil.copytree(styles.fonts_dir(), workdir / "fonts", dirs_exist_ok=True)
+    brand = {"logo": a.logo, "logo_pos": a.logo_pos, "logo_size": a.logo_size,
+             "logo_opacity": a.logo_opacity,
+             "end": {"mode": a.end_screen, "file": a.end_file, "text": a.end_text,
+                     "handle": a.end_handle, "secs": max(1.0, min(a.end_secs, 15))}
+             if a.end_screen != "none" else {}}
+    lang = languages.resolve(a.language)
 
     meta = probe(src)
     orig_dur = meta["dur"]
@@ -866,8 +1104,8 @@ def main(argv=None):
     # 2. transcription
     words, sentences = [], []
     if meta["audio"]:
-        step(f"Transcribing speech (Whisper '{a.model}'; first run downloads the model)")
-        words, _lang = transcribe(work_src, a.model, a.language)
+        step(f"Transcribing speech ({lang['label']}; first run downloads the model)")
+        words, _lang = transcribe(work_src, a.model, a.language, a.speech_model)
         sentences = sentences_from_words(words)
         if words:
             def srt_t(t):
@@ -881,12 +1119,38 @@ def main(argv=None):
 
     # 3. AI plan
     step("Choosing highlight clips and writing titles + captions")
-    plan = None if a.no_ai or not sentences else ai_plan(
-        sentences, meta["dur"], a.clips, a.clip_min, a.clip_max,
-        want_clips=(a.shorts == "highlights" and bool(short_p)))
-    if plan:
+    content = a.content
+    plan = None
+    use_finder = a.shorts == "highlights" and bool(short_p) and (
+        content != "talk" or not sentences)
+    if use_finder:
+        step("Finding the best moments (listening + watching like an editor)")
+        kinds = [k.strip() for k in a.moments.split(",") if k.strip()] or None
+        note = "" if lang["code"] in ("auto", "en") else \
+            f" The speech is {lang['label']}; the speech-to-text may be rough."
+        mplan, mclips, content = moments.find(
+            work_src, meta["dur"], words, content, kinds, a.clips, a.clip_min, a.clip_max,
+            use_ai=not a.no_ai, model=AI_MODEL, log=print, language_note=note)
+        if mplan:
+            plan = mplan
+            print("    moments picked by Claude after watching them")
+        else:
+            base = (ai_plan(sentences, meta["dur"], 0, a.clip_min, a.clip_max, want_clips=False)
+                    if sentences and not a.no_ai else None) \
+                or fallback_plan(sentences, meta["dur"], 0, a.clip_min, a.clip_max)
+            plan = {"full": base["full"], "clips": mclips}
+            print("    strongest moments picked by sound and picture")
+        for c in plan["clips"]:
+            print(f"    - {c['start']:.0f}-{c['end']:.0f}s  [{c.get('kind', '')}] {c.get('moment', '')}")
+        if plan["full"].get("music_mood"):
+            print("    music that would fit: " + ", ".join(plan["full"]["music_mood"]))
+    if not plan:
+        plan = None if a.no_ai or not sentences else ai_plan(
+            sentences, meta["dur"], a.clips, a.clip_min, a.clip_max,
+            want_clips=(a.shorts == "highlights" and bool(short_p)))
+    if plan and not use_finder:
         print("    written by Claude")
-    else:
+    elif not plan:
         plan = fallback_plan(sentences, meta["dur"], a.clips, a.clip_min, a.clip_max)
         print("    written by built-in fallback")
         if not sentences and meta["audio"]:
@@ -925,13 +1189,33 @@ def main(argv=None):
                 c["on_screen_title"] = short_title(f"Part {i}/{len(plan['clips'])}: {c['on_screen_title']}", 6)
             c["caption"] = a.caption or c["caption"]
             c["hashtags"] = tags or c["hashtags"]
+    credit = a.music_credit.strip()
+    if a.music and not credit:
+        try:
+            import music as music_mod
+            credit = music_mod.credit_for(a.music)
+        except Exception:
+            credit = ""
+    if credit:
+        for c in [plan["full"]] + plan["clips"]:
+            if credit not in c["caption"]:
+                c["caption"] = f"{c['caption']}\n\n{credit}"
+    # captions in another language (e.g. Twi speech, English captions)
+    if a.captions_in.strip() and words and not a.no_captions and not a.no_ai:
+        step(f"Translating the captions into {a.captions_in.strip()}")
+        tw = translate_words(words, a.captions_in.strip())
+        if tw:
+            words = tw
+            print(f"    {len(words)} caption words")
     print(f"    full title: {plan['full']['title']}")
     for i, c in enumerate(plan["clips"], 1):
         print(f"    short {i}: {c['start']:.1f}-{c['end']:.1f}s  {c['title']}")
 
     # 4. face tracking
     track = []
-    if not a.no_tracking:
+    if content in ("gameplay",) and not a.no_tracking:
+        print("\n==> Gameplay: no face tracking (the whole game picture is kept, on a blurred background)")
+    elif not a.no_tracking:
         step("Tracking the speaker's face")
         track = smooth_track(track_faces(work_src), meta["dur"])
         print("    face found - smart reframing on" if track
@@ -966,7 +1250,7 @@ def main(argv=None):
         for p in full_p:
             out = outdir / "FULL" / f"{src.stem}_FULL_{p}.mp4"
             render(p, work_src, meta, 0.0, meta["dur"], track, words, title, 5.0,
-                   workdir, out, captions, music)
+                   workdir, out, captions, music, brand, a.caption_style)
             full_files.append(out)
 
     # 6. short clips
@@ -979,7 +1263,7 @@ def main(argv=None):
             for p in short_p:
                 out = outdir / "SHORTS" / f"short{i}_{safe_name(c['title'], 30)}_{p}.mp4"
                 render(p, work_src, meta, c["start"], c["end"], track, words, title,
-                       3.5, workdir, out, captions, music)
+                       3.5, workdir, out, captions, music, brand, a.caption_style)
                 files.append(out)
             clip_files.append(files)
 

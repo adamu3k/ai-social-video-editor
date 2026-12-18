@@ -25,6 +25,10 @@ APP_NAME = "AI Social Video Editor"
 if getattr(sys, "frozen", False):
     BASE = Path(sys._MEIPASS)
     os.environ["PATH"] = str(BASE) + os.pathsep + os.environ.get("PATH", "")
+    if sys.platform.startswith("linux"):
+        # the Linux build carries Qt's web view; its sandbox can't run from a bundle
+        os.environ.setdefault("PYWEBVIEW_GUI", "qt")
+        os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 else:
     BASE = Path(__file__).resolve().parent
 
@@ -46,6 +50,11 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore")
 
 import webview                         # noqa: E402
 import social_editor                   # noqa: E402
+import languages                       # noqa: E402
+import moments                         # noqa: E402
+import music as music_finder           # noqa: E402
+import styles                          # noqa: E402
+from version import __version__        # noqa: E402
 import approve_and_post                # noqa: E402
 import postiz                          # noqa: E402
 
@@ -206,6 +215,40 @@ class Api:
                         "All files (*.*)"))
         return r[0] if r else ""
 
+    def pick_image(self):
+        r = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, allow_multiple=False,
+            file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)", "All files (*.*)"))
+        return r[0] if r else ""
+
+    def pick_end_file(self):
+        r = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, allow_multiple=False,
+            file_types=("Images and videos (*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.mov;*.webm;*.mkv)",
+                        "All files (*.*)"))
+        return r[0] if r else ""
+
+    # options the page builds its lists from
+    def choices(self):
+        return {"styles": styles.choices(), "languages": languages.choices(),
+                "kinds": moments.KINDS, "content_kinds": moments.CONTENT_KINDS,
+                "version": __version__}
+
+    # background music from the web
+    def suggest_music(self, content, words):
+        try:
+            extra = [w for w in (words or "").replace(",", " ").split() if w][:2]
+            return {"ok": True, "tracks": music_finder.suggest(content or "talk", extra)}
+        except Exception as e:
+            return {"ok": False, "error": f"Couldn't reach the free music sites ({e}). "
+                                          "Check the internet, or choose your own music file."}
+
+    def use_music(self, track):
+        try:
+            return {"ok": True, "path": music_finder.download(track), "credit": track["credit"]}
+        except Exception as e:
+            return {"ok": False, "error": f"Download failed: {e}"}
+
     def pick_folder(self):
         r = self._window.create_file_dialog(webview.FileDialog.FOLDER)
         return r[0] if r else ""
@@ -311,14 +354,35 @@ class Api:
                 argv.append("--no-duck")
         for flag, key in (("--title", "title"), ("--hook", "hook"),
                           ("--caption", "caption"), ("--hashtags", "hashtags"),
-                          ("--language", "language"), ("--music", "music")):
+                          ("--language", "language"), ("--music", "music"),
+                          ("--music-credit", "music_credit"), ("--content", "content"),
+                          ("--caption-style", "caption_style"), ("--captions-in", "captions_in"),
+                          ("--moments", "moments")):
             if (opts.get(key) or "").strip():
                 argv += [flag, opts[key].strip()]
+        logo = (opts.get("logo") or "").strip()
+        if logo:
+            if not Path(logo).exists():
+                return {"ok": False, "error": "The logo file can't be found. Choose it again."}
+            argv += ["--logo", logo, "--logo-pos", opts.get("logo_pos") or "top-right",
+                     "--logo-size", str(float(opts.get("logo_size") or 12))]
+        end = opts.get("end_mode") or "none"
+        if end != "none":
+            argv += ["--end-screen", end, "--end-secs", str(float(opts.get("end_secs") or 4)),
+                     "--end-text", (opts.get("end_text") or "Thanks for watching").strip(),
+                     "--end-handle", (opts.get("end_handle") or "").strip()]
+            if end == "file":
+                ef = (opts.get("end_file") or "").strip()
+                if not ef or not Path(ef).exists():
+                    return {"ok": False, "error": "Choose the image or video for the end screen."}
+                argv += ["--end-file", ef]
         # remember choices (not the video or its text) for next time
         self._settings["last_options"] = {k: opts.get(k) for k in (
             "platforms", "shorts", "clips", "clip_min", "clip_max", "model", "language",
             "keep_silence", "no_captions", "no_title", "no_tracking",
-            "music", "music_volume", "duck")}
+            "music", "music_volume", "duck", "music_credit", "content", "caption_style",
+            "captions_in", "moments", "logo", "logo_pos", "logo_size", "end_mode",
+            "end_secs", "end_text", "end_handle", "end_file")}
         save_settings(self._settings)
         self._job.update(running=True, done=False, error="", folder="", log="")
         threading.Thread(target=self._run, args=(argv,), daemon=True).start()
@@ -414,6 +478,11 @@ MAIN_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Socia
  .ticks span{position:absolute;transform:translateX(-50%)}
  .tlbtns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
  .legend{font-size:12px;color:#777;display:flex;gap:12px;margin-top:4px}
+ .trk{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #eee;font-size:13px}
+ .trk .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .trk audio{height:28px;width:170px}
+ .trk .lic{color:#777;font-size:11px;white-space:nowrap}
+ #capPrev{margin-top:8px;height:74px;border-radius:8px;background:linear-gradient(135deg,#3a4a3a,#1d2733 60%,#3a2f22);display:flex;align-items:center;justify-content:center;font-size:24px;letter-spacing:.02em}
+ .hint{background:#f4f1ff;border-radius:8px;padding:7px 10px;font-size:12px;color:#4b3fb0;margin-top:8px}
  .legend i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
 </style></head><body>
 <header><h1>AI Social Video Editor</h1>
@@ -426,7 +495,21 @@ MAIN_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Socia
   <video id="pv" controls preload="metadata"></video>
  </div>
  <div class="card">
-  <h2>2. Trim &amp; cut scenes <span class="muted" style="text-transform:none">(optional)</span></h2>
+  <h2>2. What's in the video?</h2>
+  <div class="row">
+   <div><label>Kind of video</label><select id="content" onchange="contentChanged(true)">
+    <option value="auto">Let the app decide</option><option value="talk">Talking (vlog, podcast, interview)</option>
+    <option value="gameplay">Gameplay / stream</option><option value="church">Church service / live stream</option>
+    <option value="music">Music / singing performance</option><option value="funny">Comedy / funny</option></select></div>
+   <div><label>Spoken language</label><select id="lang"></select></div>
+  </div>
+  <label>Moments to look for <span class="muted">(for "Only the best moments" shorts)</span></label>
+  <div class="chips" id="kinds"></div>
+  <div class="opts"><label><input type="checkbox" id="capEn"> Write the captions in English (translates Twi, Ga, Ewe, Pidgin... needs the Claude key)</label></div>
+  <div class="hint" id="contentHint"></div>
+ </div>
+ <div class="card">
+  <h2>3. Trim &amp; cut scenes <span class="muted" style="text-transform:none">(optional)</span></h2>
   <div class="muted" id="trimHint">Choose a video to trim it or cut out scenes.</div>
   <div class="trim" id="trimBox">
    <div class="muted">Drag the white handles to trim the start and end. Red blocks are scenes that get cut out: drag them, stretch their edges, or click &times; to remove one. Click the bar to jump there.</div>
@@ -456,23 +539,44 @@ MAIN_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Socia
   </div>
  </div>
  <div class="card">
-  <h2>3. Title &amp; caption <span class="muted" style="text-transform:none">(leave empty and AI writes them)</span></h2>
+  <h2>4. Title &amp; caption <span class="muted" style="text-transform:none">(leave empty and AI writes them)</span></h2>
   <label>Title</label><input type="text" id="title" placeholder="e.g. Brutal Boss Fight + New Blade">
   <div class="row"><div><label>On-screen banner</label><input type="text" id="hook" placeholder="short, e.g. BRUTAL BOSS FIGHT"></div>
    <div><label>Hashtags</label><input type="text" id="hashtags" placeholder="#gaming #fyp"></div></div>
   <label>Post caption</label><textarea id="caption" placeholder="What people read under the video"></textarea>
+  <label>Caption style</label><select id="cstyle" onchange="capPreview()"></select>
+  <div id="capPrev"></div>
  </div>
  <div class="card">
-  <h2>4. Background music <span class="muted" style="text-transform:none">(optional)</span></h2>
+  <h2>5. Background music <span class="muted" style="text-transform:none">(optional)</span></h2>
   <div class="pick"><div id="music" class="file">No music</div><button onclick="pickMusic()">Choose music&hellip;</button><button onclick="clearMusic()">Remove</button></div>
   <div class="row" style="margin-top:8px;align-items:center">
    <div><label>Music volume: <span id="mvl">15</span>%</label><input type="range" id="mvol" min="3" max="60" value="15" style="width:100%" oninput="$('mvl').textContent=this.value"></div>
    <div class="opts"><label><input type="checkbox" id="duck" checked> Lower the music while someone talks</label></div>
   </div>
   <div class="muted">The music loops to fit and fades in and out. Use music you have the rights to: TikTok, YouTube and Instagram can mute or flag copyrighted songs.</div>
+  <div class="row" style="margin-top:10px;align-items:center"><button onclick="suggestMusic()">Suggest free music from the web</button>
+   <input type="text" id="mwords" placeholder="mood words (optional), e.g. afrobeat, piano"></div>
+  <div id="mlist"></div>
+  <div class="muted" id="mcredit"></div>
  </div>
  <div class="card">
-  <h2>5. Platforms</h2>
+  <h2>6. Logo &amp; end screen <span class="muted" style="text-transform:none">(optional)</span></h2>
+  <div class="pick"><div id="logo" class="file">No logo</div><button onclick="pickLogo()">Choose logo&hellip;</button><button onclick="setLogo('')">Remove</button></div>
+  <div class="row" style="margin-top:6px">
+   <div><label>Logo position</label><select id="lpos"><option value="top-right">Top right</option><option value="top-left">Top left</option><option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option><option value="end-only">Only on the end screen</option></select></div>
+   <div><label>Logo size: <span id="lszl">12</span>% of the width</label><input type="range" id="lsz" min="5" max="30" value="12" style="width:100%" oninput="$('lszl').textContent=this.value"></div>
+  </div>
+  <div class="row">
+   <div><label>End screen</label><select id="endm" onchange="endMode()"><option value="none">None</option><option value="card">Logo + text over the last moment (blurred)</option><option value="file">My own image or video</option></select></div>
+   <div><label>Length (seconds)</label><input type="number" id="ends" value="4" min="1" max="15"></div>
+  </div>
+  <div id="endCard"><div class="row"><div><label>Big text</label><input type="text" id="endt" placeholder="Thanks for watching"></div>
+   <div><label>Small line</label><input type="text" id="endh" placeholder="@mychannel - Follow for more"></div></div></div>
+  <div id="endFile" class="pick" style="margin-top:8px"><div id="endf" class="file">No file</div><button onclick="pickEnd()">Choose&hellip;</button></div>
+ </div>
+ <div class="card">
+  <h2>7. Platforms</h2>
   <div class="muted">Full video</div>
   <div class="chips" id="pfull"></div>
   <div class="muted" style="margin-top:8px">Short clips (vertical)</div>
@@ -491,7 +595,7 @@ MAIN_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Socia
    </div>
    <div class="row"><div><label>Caption accuracy</label><select id="model">
      <option value="base">Fast</option><option value="small" selected>Balanced</option><option value="medium">Best (slow)</option></select></div>
-    <div><label>Spoken language</label><input type="text" id="lang" placeholder="auto (or en, ha, fr...)"></div></div>
+    </div>
   </details>
  </div>
  <button class="primary" id="go" onclick="start()">Make videos</button>
@@ -529,10 +633,39 @@ MAIN_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>AI Socia
 <script>
 const FULL={youtube:'YouTube',facebook:'Facebook',linkedin:'LinkedIn',x:'X / Twitter'};
 const SHORT={tiktok:'TikTok',reels:'Instagram Reels',shorts:'YouTube Shorts',snapchat:'Snapchat',pinterest:'Pinterest'};
-let video='', music='', lastFolder='', timer=null;
+let video='', music='', musicCredit='', logo='', endFile='', lastFolder='', timer=null, CH=null;
+const STYLE_CSS={bold:['Anton','#fff','#ffff00',true],one_word:['Anton','#fff','#ffe500',true],boxed:['Poppins','#111','#6d5bd0',false,'#fff'],
+ karaoke:['Poppins','#fff','#d4af37',false],gospel:['Poppins','#f2f2f2','#d4af37',false],gamer:['Bebas Neue','#fff','#39ff14',true],minimal:['Poppins','#fff','#fff',false]};
+function capPreview(){ const k=$('cstyle').value, c=STYLE_CSS[k]||STYLE_CSS.bold; const w=['praise','the','lord'];
+  const t=w.map((x,i)=>`<span style="color:${i==1?c[2]:c[1]};${k==='gamer'&&i==1?'text-shadow:0 0 10px '+c[2]:''}">${c[3]?x.toUpperCase():x}</span>`).join(' ');
+  $('capPrev').innerHTML=`<span style="font-family:'${c[0]}',Impact,sans-serif;font-weight:800;${c[4]?'background:'+c[4]+';padding:4px 12px;border-radius:6px;':'text-shadow:0 0 4px #000,0 2px 3px #000;'}">${k==='one_word'?t.split(' ')[0]:t}</span>`; }
+const HINTS={auto:'The app listens and watches to work out what kind of video it is.',
+ talk:'Best for speaking videos. Silences get cut; shorts can cover the whole video or the best lines.',
+ gameplay:'Finds kills, big plays, fights, fails and your reactions. Silence cutting is turned off so the game sound stays whole. Tip: pick "Only the best moments".',
+ church:'Finds praise & worship songs, the strongest sermon lines, testimonies and the congregation responding - in Twi, Ga, Ewe or English. Silence cutting is off so songs stay whole. Long services are fine (it reads them in small pieces).',
+ music:'Finds the best sung or played parts: the chorus, high notes, the crowd joining in.',
+ funny:'Finds the biggest laughs and the setup before them.'};
+function contentChanged(user){ const c=$('content').value; $('contentHint').textContent=HINTS[c];
+  const want=(CH&&CH.content_kinds[c==='auto'?'talk':c])||[];
+  if(c!=='auto') document.querySelectorAll('#kinds input').forEach(i=>i.checked=want.includes(i.value));
+  if(user&&['gameplay','church','music'].includes(c)){ $('cut').checked=false; $('shorts').value='highlights'; shortsMode(); }
+  if(user&&c==='church'&&$('cstyle').value==='bold'){ $('cstyle').value='gospel'; capPreview(); }
+  if(user&&c==='gameplay'&&$('cstyle').value==='bold'){ $('cstyle').value='gamer'; capPreview(); } }
+function setLogo(p){ logo=p; const el=$('logo'); el.textContent=p?p.split(/[\\/]/).pop():'No logo'; el.classList.toggle('has',!!p); }
+async function pickLogo(){ const p=await pywebview.api.pick_image(); if(p) setLogo(p); }
+async function pickEnd(){ const p=await pywebview.api.pick_end_file(); if(p){ endFile=p; $('endf').textContent=p.split(/[\\/]/).pop(); $('endf').classList.add('has'); } }
+function endMode(){ const m=$('endm').value; $('endCard').style.display=m==='card'?'':'none'; $('endFile').style.display=m==='file'?'':'none'; }
+async function suggestMusic(){ $('mlist').innerHTML='<div class="muted" style="margin-top:6px">Searching free music sites (ccMixter, Openverse)...</div>';
+  const r=await pywebview.api.suggest_music($('content').value==='auto'?'talk':$('content').value, $('mwords').value);
+  if(!r.ok){ $('mlist').innerHTML='<div class="err" style="margin-top:6px">'+r.error+'</div>'; return; }
+  if(!r.tracks.length){ $('mlist').innerHTML='<div class="muted">Nothing found - try other mood words.</div>'; return; }
+  window._tracks=r.tracks; $('mlist').innerHTML=r.tracks.map((t,i)=>`<div class="trk"><span class="t" title="${t.title} - ${t.creator}"><b>${t.title}</b> - ${t.creator}</span><span class="lic">${Math.floor(t.secs/60)}:${String(t.secs%60).padStart(2,'0')} &middot; ${t.license}</span><audio controls preload="none" src="${t.url}"></audio><button class="tbtn" onclick="useTrack(${i},this)">Use</button></div>`).join('')
+   +'<div class="muted" style="margin-top:6px">Creative Commons music that allows use in videos. The credit line is added to your captions automatically (the licence requires it).</div>'; }
+async function useTrack(i,btn){ btn.disabled=true; btn.textContent='Downloading...'; const r=await pywebview.api.use_music(window._tracks[i]);
+  btn.disabled=false; btn.textContent='Use'; if(!r.ok){ alert(r.error); return; } music=r.path; musicCredit=r.credit; showMusic(); $('mcredit').textContent='Credit added to captions: '+r.credit; }
 function showMusic(){ const el=document.getElementById('music'); if(music){ el.textContent=music.split(/[\\/]/).pop(); el.title=music; el.classList.add('has'); } else { el.textContent='No music'; el.title=''; el.classList.remove('has'); } }
 async function pickMusic(){ const p=await pywebview.api.pick_audio(); if(p){ music=p; showMusic(); } }
-function clearMusic(){ music=''; showMusic(); }
+function clearMusic(){ music=''; musicCredit=''; $('mcredit').textContent=''; showMusic(); }
 for (const [k,v] of Object.entries(FULL)) document.getElementById('pfull').innerHTML+=`<label><input type="checkbox" value="${k}" checked> ${v}</label>`;
 for (const [k,v] of Object.entries(SHORT)) document.getElementById('pshort').innerHTML+=`<label><input type="checkbox" value="${k}" checked> ${v}</label>`;
 const $=id=>document.getElementById(id);
@@ -630,7 +763,11 @@ async function start(){
     model:$('model').value, language:$('lang').value, keep_silence:!$('cut').checked, no_captions:!$('caps').checked,
     no_title:!$('banner').checked, no_tracking:!$('track').checked,
     title:$('title').value, hook:$('hook').value, caption:$('caption').value, hashtags:$('hashtags').value,
-    music, music_volume:$('mvol').value, duck:$('duck').checked,
+    music, music_volume:$('mvol').value, duck:$('duck').checked, music_credit:musicCredit,
+    content:$('content').value, caption_style:$('cstyle').value, captions_in:$('capEn').checked?'English':'',
+    moments:[...document.querySelectorAll('#kinds input:checked')].map(c=>c.value).join(','),
+    logo, logo_pos:$('lpos').value, logo_size:$('lsz').value, end_mode:$('endm').value, end_secs:$('ends').value,
+    end_text:$('endt').value, end_handle:$('endh').value, end_file:endFile,
     trim_start:$('tstart').value, trim_end:$('tend').value, cuts:$('cuts').value});
   if(!r.ok){ alert(r.error); return; }
   $('go').disabled=true; $('review').disabled=true; $('openf').disabled=true;
@@ -671,6 +808,13 @@ function restore(o){
   $('cut').checked=!o.keep_silence; $('caps').checked=!o.no_captions; $('banner').checked=!o.no_title; $('track').checked=!o.no_tracking;
   if(o.music){ music=o.music; showMusic(); } if(o.music_volume){ $('mvol').value=o.music_volume; $('mvl').textContent=o.music_volume; }
   if(o.duck===false) $('duck').checked=false;
+  if(o.music_credit) { musicCredit=o.music_credit; $('mcredit').textContent='Credit added to captions: '+musicCredit; }
+  if(o.content) $('content').value=o.content; contentChanged(false);
+  if(o.moments!=null) document.querySelectorAll('#kinds input').forEach(i=>i.checked=o.moments.split(',').includes(i.value));
+  if(o.caption_style) $('cstyle').value=o.caption_style; capPreview(); if(o.captions_in) $('capEn').checked=true;
+  if(o.logo) setLogo(o.logo); if(o.logo_pos) $('lpos').value=o.logo_pos; if(o.logo_size){ $('lsz').value=o.logo_size; $('lszl').textContent=o.logo_size; }
+  if(o.end_mode) $('endm').value=o.end_mode; if(o.end_secs) $('ends').value=o.end_secs; $('endt').value=o.end_text||''; $('endh').value=o.end_handle||'';
+  if(o.end_file){ endFile=o.end_file; $('endf').textContent=endFile.split(/[\\/]/).pop(); $('endf').classList.add('has'); } endMode();
 }
 async function refresh(){
   const s=await pywebview.api.get_settings();
@@ -678,7 +822,12 @@ async function refresh(){
   $('pzs').textContent=s.postiz_key?'key saved':'not set'; if(document.activeElement!==$('pzurl')) $('pzurl').value=s.postiz_url||'';
   const rc=$('recent'); if(s.recent.length){ rc.innerHTML=''; for(const f of s.recent){ const a=document.createElement('a'); a.textContent=f.split(/[\\/]/).pop(); a.title=f; a.onclick=()=>review(f); rc.appendChild(a);} }
 }
-window.addEventListener('pywebviewready', async ()=>{ refresh(); shortsMode();
+window.addEventListener('pywebviewready', async ()=>{ CH=await pywebview.api.choices();
+  $('lang').innerHTML=Object.entries(CH.languages).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+  $('cstyle').innerHTML=Object.entries(CH.styles).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+  $('kinds').innerHTML=Object.entries(CH.kinds).map(([k,v])=>`<label><input type="checkbox" value="${k}" checked> ${v}</label>`).join('');
+  document.querySelector('header h1').textContent='AI Social Video Editor '+(CH.version==='dev'?'':CH.version);
+  contentChanged(false); endMode(); capPreview(); refresh(); shortsMode();
   restore((await pywebview.api.get_settings()).last_options); const s=await pywebview.api.poll();
   if(s.running||s.done){ timer=setInterval(poll,700); poll(); } });
 </script></body></html>"""
@@ -708,7 +857,7 @@ def main():
                 traceback.print_exc()
         return
     api = Api()
-    window = webview.create_window(APP_NAME, html=MAIN_HTML, js_api=api,
+    window = webview.create_window(f"{APP_NAME} {__version__}", html=MAIN_HTML, js_api=api,
                                    width=1180, height=860, min_size=(960, 680))
     api._window = window
 

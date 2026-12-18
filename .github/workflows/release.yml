@@ -1,0 +1,111 @@
+# Builds the app for Windows, Linux and macOS and publishes a GitHub Release.
+# Every push to main makes a new version automatically: MAJOR.MINOR from the
+# VERSION file, PATCH = this workflow's run number (e.g. 2.0.14).
+# Change VERSION (e.g. to 2.1) for a bigger step.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "scripts/**", ".github/workflows/models.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "v=$(tr -d '[:space:]' < VERSION).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows }
+          - { os: ubuntu-22.04,   name: linux }
+          - { os: macos-14,       name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: python build.py --version ${{ needs.version.outputs.v }}
+      - name: Smoke test (make a real short clip with the built app)
+        shell: bash
+        run: |
+          case "${{ matrix.name }}" in
+            windows) APP="dist/AI Social Video Editor/AI Social Video Editor.exe"; FF=bin/ffmpeg.exe ;;
+            linux)   APP="dist/AI Social Video Editor/AI Social Video Editor"; FF=bin/ffmpeg ;;
+            *)       APP="dist/AI Social Video Editor.app/Contents/MacOS/AI Social Video Editor"; FF=bin/ffmpeg ;;
+          esac
+          "$FF" -v error -f lavfi -i testsrc2=size=1280x720:rate=30:duration=25 \
+                -f lavfi -i "sine=frequency=330:duration=25" -shortest -c:v libx264 -c:a aac test.mp4
+          "$APP" --cli smoke.log "$PWD/test.mp4" --out "$PWD/test_social" --no-ai --model tiny \
+                 --platforms tiktok youtube --shorts highlights --clips 1 --clip-min 8 --clip-max 15 \
+                 --keep-silence --content gameplay --end-screen card --end-handle "@test" \
+                 --logo assets/icon.png --caption-style gamer || true
+          cat smoke.log
+          grep -q "RESULT:" smoke.log
+          ls test_social/SHORTS/*.mp4 test_social/FULL/*.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.v }}
+        run: |
+          ls -la files
+          [ -n "$(ls files)" ] || { echo "no builds succeeded"; exit 1; }
+          cat > notes.md <<EOF
+          ## Download
+
+          | Computer | File |
+          |---|---|
+          | **Windows 10/11** | \`AI-Social-Video-Editor-$V-windows-x64-setup.exe\` (installer) or the \`-portable.zip\` |
+          | **Linux** (x86-64) | \`AI-Social-Video-Editor-$V-linux-x64.tar.gz\`: unpack, then \`bash install.sh\` |
+          | **Mac** with Apple chip (M1-M4) | \`AI-Social-Video-Editor-$V-macos-arm64.dmg\` |
+          | **Mac** with Intel chip | \`AI-Social-Video-Editor-$V-macos-x64.dmg\` |
+
+          ffmpeg is included. Speech models download the first time you make a video.
+
+          **First open on Windows:** SmartScreen may say "Windows protected your PC" (the app isn't code-signed). Click **More info, Run anyway**.
+          **First open on a Mac:** right-click the app, **Open**, then **Open** again (the app isn't notarized by Apple).
+
+          Built from $(git rev-parse --short HEAD).
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release create "v$V" files/* --title "AI Social Video Editor $V" --notes-file notes.md --latest

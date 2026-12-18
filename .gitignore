@@ -18,3 +18,7 @@ approvals.json
 *.mp4
 *.mkv
 *.mov
+bin/
+release/
+build/
+.venv/

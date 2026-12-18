@@ -1,68 +1,103 @@
 # AI Social Video Editor
 
 Turn one video into ready-to-post full videos and short clips for every major
-platform. Review each one, approve it, and post it yourself with one-click helpers.
+platform. It finds the best moments the way a human editor would (kills and big
+plays in gameplay, worship songs and sermon peaks in church streams, laughs,
+reactions), adds captions in the style you pick, your logo and an end screen,
+suggests free background music, and lets you review and approve every post.
 
-## The Windows app
+Works on **Windows, Linux and Mac**, and understands **Twi, Ga, Ewe, Fante,
+Dangme, Nzema, Ghanaian and Nigerian English, Hausa, Yoruba** and ~90 other languages.
 
-Open **AI Social Video Editor** from the Start menu or the Desktop shortcut.
+## Download
 
-1. **Choose video**. It plays in the app: to trim, pause and click **Set to** for the start and end. To remove a scene,
-   click **Cut from here** at its start and **...to here** at its end (or type times like `1:20-1:45, 3:00-3:10`).
-   Then type a title, banner, caption and hashtags if you want (leave them empty and AI writes them).
-2. Tick the platforms and click **Make videos**. Progress shows on the right.
-3. Click **Review & approve posts**. Edit the title, caption and hashtags, then click **Approve** or **Reject**.
-4. Approving shows a **posting checklist** with one row per platform:
-   - **Copy caption** (cut to 280 characters for X), and **Copy title** for YouTube and Pinterest
-   - **Open upload page**: opens that platform's upload page in your browser. Sign in there once and you stay signed in.
-   - **Show file**: opens the folder with the right video selected, ready to drag into the upload page
-   - **Posted**: tick it when it's live, and paste the post link if you want to keep it
+Get the latest version from **[Releases](../../releases/latest)**:
 
-**Accounts panel:** save your Claude key once for AI titles and captions. It's stored only on this PC
-(`%APPDATA%\AI Social Video Editor\settings.json`). The app also remembers your platform and option choices.
-No third-party posting service is used.
+| Computer | File |
+|---|---|
+| Windows 10/11 | `...-windows-x64-setup.exe` (or the portable `.zip`) |
+| Linux (x86-64) | `...-linux-x64.tar.gz`: unpack, then `bash install.sh` |
+| Mac, Apple chip | `...-macos-arm64.dmg` |
+| Mac, Intel chip | `...-macos-x64.dmg` |
 
-What the editor does to every video: cuts silences (can be turned off), adds word-by-word captions,
-shows a title banner for the first few seconds, keeps the speaker's face in frame when reshaping
-(or uses a blurred background), sets the loudness for social media, and finds the best moments for short clips.
-For videos with no speech (gameplay, music), it picks the loudest, most action-packed moments.
+ffmpeg is included. Speech models download the first time you make a video.
+The apps aren't code-signed: on Windows click **More info, Run anyway**; on a Mac
+right-click the app and choose **Open**.
 
-## Install / rebuild
+## Using it
 
-Close the app first. The installer refuses to run while the app is open, so it can't interrupt a video being made.
+1. **Choose video.** It plays in the app, so you can trim it and cut out scenes on the timeline.
+2. **What's in the video?** Pick the kind of video (talking, gameplay, church service,
+   music, comedy, or let the app decide), the spoken language, and which moments to look for.
+3. **Title & caption** (leave empty and AI writes them) and the **caption style**:
+   bold pop, one word at a time, white box, karaoke fill, gospel gold, gamer neon, minimal.
+4. **Background music:** your own file, or **Suggest free music from the web**: Creative
+   Commons tracks from ccMixter and Openverse that allow use in videos. Listen, click **Use**,
+   and the required credit line is added to your captions.
+5. **Logo & end screen:** your logo in a corner, and an end screen: your logo and text over
+   the last moment (blurred), or your own image or video.
+6. Tick the **platforms**, choose **Whole video, in parts** or **Only the best moments**, click
+   **Make videos**, then **Review & approve posts**.
 
-```powershell
-cmd /c build_exe.bat
+Settings and your Claude key are stored only on your computer.
+
+## How it finds moments
+
+The moment finder (`moments.py`) works in any language, because most of what it
+listens and looks for isn't words:
+
+| Moment | What it notices |
+|---|---|
+| Action, kills, big plays | sharp sound hits (gunshots, explosions), screen flashes, fast motion, scene changes |
+| Singing, worship | long, steady, pitched notes (speech is short syllables) |
+| Crowd, congregation | applause, cheering, a church shouting back |
+| Hype, reactions | someone shouting, excited words ("let's go", "no way", "hallelujah", "Awurade", "chale") |
+| Laughter | quick pulsing voiced bursts, plus "haha" / (laughs) in the words |
+| Sermon highlights | the preacher building up (louder, faster) with responses |
+
+Each peak becomes a clip shaped like an editor would cut it: build-up first, then the
+payoff and the reaction, cut at a pause instead of mid-word or mid-note. With a Claude
+key, Claude then **looks at pictures** from every candidate (before, at and after the
+peak) plus what was said, drops the dull ones, fixes start and end, and writes titles.
+Long videos (2 to 3 hour services or streams) are read in small pieces, and videos over
+10 minutes only decode keyframes for the picture checks, which is 5 to 10 times faster.
+
+## Languages
+
+| Language | Engine |
+|---|---|
+| English, Hausa, Yoruba, Swahili, French and ~90 more | Whisper (built in) |
+| Ghanaian English, Nigerian English / Pidgin | Whisper, with local names and church words as hints |
+| Twi / Akan | [Ghana NLP's Whisper model for Akan](https://huggingface.co/ghananlpcommunity/whisper-large-v3-turbo-akan-ct2) (CC BY-SA 4.0), ~1.6 GB once |
+| Ga, Ewe, Fante, Dangme, Nzema | [Khaya AI's DONDO Southern Ghana model](https://huggingface.co/KhayaAI/w2v-bert-ada_ewe_fat_fra_gaa_nzi_twi_en) (Apache-2.0), converted to 8-bit ONNX, ~0.6 GB once |
+
+Tick **Write the captions in English** to translate Twi, Ga, Ewe or Pidgin speech into
+English captions (uses Claude). The Ghanaian models were trained mostly on read speech,
+much of it Bible text, so they suit church services; loud music and casual talk make them
+less accurate.
+
+## Command line
+
 ```
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
+python social_editor.py video.mp4 --shorts highlights --content church --language tw \
+    --caption-style gospel --logo logo.png --end-screen card --end-handle "@mychurch" \
+    --music song.mp3 --music-credit "Music: ..." --captions-in English
 ```
 
-The app is installed in `%LOCALAPPDATA%\Programs\AI Social Video Editor`.
-To uninstall, delete that folder and the Start menu and Desktop shortcuts.
+Run `python social_editor.py --help` for every option and `--list` for platforms.
+AI titles use Claude Sonnet by default; set `AISVE_MODEL` to use another model.
 
-## Without the app (scripts)
+## Building
 
-Needs Python plus `pip install faster-whisper "opencv-python<5" numpy anthropic`, and ffmpeg.
+`python build.py` builds the app for the computer it runs on (it downloads ffmpeg itself).
+On Windows, `build_exe.bat` does the same and `Rebuild and Install.bat` also installs it.
+Every push to `main` makes GitHub build all versions and publish a release automatically:
+version `MAJOR.MINOR` comes from the `VERSION` file and the last number counts up by itself.
 
-- Drag a video onto **Edit My Video.bat**, or run:
+Running from source: `pip install -r requirements.txt`, then `python app.py`.
+On Omarchy / Arch Linux, `linux/install.sh` sets that up for you.
 
-```powershell
-python social_editor.py "C:\Videos\my_video.mp4"
-```
+## Credits
 
-- Review a finished folder: drag it onto **Approve and Post.bat**, or run:
-
-```powershell
-python approve_and_post.py "C:\Videos\my_video_social"
-```
-
-Output folder `my_video_social\`: `FULL\` (YouTube, Facebook, LinkedIn, X), `SHORTS\` (TikTok,
-Instagram Reels, YouTube Shorts, Snapchat, Pinterest), `posts.md` (titles, captions, hashtags),
-`subtitles_full.srt`, `transcript.txt`, and `approvals.json` (your decisions and post links).
-
-Useful editor options: `--clips 5`, `--clip-min 15 --clip-max 45`, `--only shorts`, `--platforms tiktok youtube`,
-`--language ha`, `--model medium`, `--keep-silence`, `--no-captions`, `--no-title`, `--no-tracking`, `--no-ai`,
-`--title "..." --hook "..." --caption "..." --hashtags "#a #b"`,
-`--start 0:12 --end 4:30 --cut "1:20-1:45, 3:00-3:10"` (trim and remove scenes).
-AI titles use Claude Sonnet by default; set the `AISVE_MODEL` environment variable to use another model. Run `python social_editor.py --list` to see all platforms.
+Caption fonts: Anton, Bebas Neue and Poppins (SIL Open Font License, `assets/fonts/OFL.txt`).
+Speech models: OpenAI Whisper, Ghana NLP community, Khaya AI (see Languages).

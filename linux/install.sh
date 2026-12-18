@@ -22,7 +22,7 @@ say() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 if ! command -v pacman >/dev/null; then
   echo "This installer is for Omarchy / Arch Linux (pacman not found)." >&2; exit 1
 fi
-for f in app.py social_editor.py approve_and_post.py postiz.py icon.png; do
+for f in app.py social_editor.py approve_and_post.py postiz.py moments.py styles.py languages.py music.py ghana_asr.py version.py icon.png; do
   [[ -f "$HERE/$f" ]] || { echo "Missing $f next to install.sh" >&2; exit 1; }
 done
 
@@ -36,7 +36,9 @@ $SUDO pacman -S --needed --noconfirm \
 
 say "Copying the app to $DEST"
 mkdir -p "$DEST/app"
-cp "$HERE/app.py" "$HERE/social_editor.py" "$HERE/approve_and_post.py" "$HERE/postiz.py" "$DEST/app/"
+cp "$HERE"/*.py "$DEST/app/"
+mkdir -p "$DEST/app/assets"
+cp -r "$HERE/assets/fonts" "$HERE/assets/khaya_fbank.npz" "$DEST/app/assets/"
 cp "$HERE/icon.png" "$DEST/icon.png"
 
 say "Setting up Python packages (speech-to-text, face tracking, window) - this takes a few minutes"
@@ -46,7 +48,7 @@ if [[ ! -x "$DEST/venv/bin/python" ]]; then
 fi
 "$DEST/venv/bin/python" -m pip install --upgrade --quiet pip
 "$DEST/venv/bin/python" -m pip install --upgrade --quiet \
-  faster-whisper "opencv-python-headless<5" numpy anthropic pywebview
+  faster-whisper "opencv-python-headless<5" numpy anthropic pywebview onnxruntime
 
 say "Adding the launcher"
 mkdir -p "$BIN"
