@@ -51,6 +51,7 @@ jobs:
       - name: Build
         run: python build.py --version ${{ needs.version.outputs.v }}
       - name: Smoke test (make a real short clip with the built app)
+        timeout-minutes: 25
         shell: bash
         run: |
           case "${{ matrix.name }}" in

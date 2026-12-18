@@ -847,6 +847,10 @@ def _stop_children():
 
 
 def main():
+    # Mac (and Windows) start helper processes by re-running this program; without this
+    # each helper would open another window and the real job would wait forever.
+    import multiprocessing
+    multiprocessing.freeze_support()
     # hidden test mode:  "AI Social Video Editor.exe" --cli <logfile> <editor args...>
     if len(sys.argv) > 2 and sys.argv[1] == "--cli":
         with open(sys.argv[2], "w", encoding="utf-8") as log, \
