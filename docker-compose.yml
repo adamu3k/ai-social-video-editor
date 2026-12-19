@@ -1,0 +1,20 @@
+# AI Social Video Editor server:  docker compose up -d   then open http://<server>:8765
+# First start: the admin password and an API key are in  docker compose logs aisve
+services:
+  aisve:
+    image: ghcr.io/adamu3k/ai-social-video-editor:latest
+    # build: .                       # or build it from this folder instead
+    container_name: aisve
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      # AISVE_PASSWORD: "choose-a-password"        # otherwise one is made for you
+      # AISVE_PUBLIC_URL: "https://clips.example.com"  # the address people use (for links in webhooks)
+      # ANTHROPIC_API_KEY: "sk-ant-..."            # or paste it in Settings
+      AISVE_MEDIA: /media                          # the API may read videos from here
+    volumes:
+      - aisve-data:/data                           # models, settings, uploads, finished videos
+      - ./media:/media                             # optional: a folder of your videos
+volumes:
+  aisve-data:

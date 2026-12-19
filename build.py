@@ -132,7 +132,9 @@ def make_deb(ver, app_dir):
         "[Desktop Entry]\nType=Application\nName=AI Social Video Editor\n"
         "Comment=Edit videos for every social platform and post them after your approval\n"
         f"Exec={PKG}\nIcon={PKG}\nTerminal=false\n"
-        "Categories=AudioVideo;Video;AudioVideoEditing;\nStartupWMClass=AI Social Video Editor\n")
+        "Categories=AudioVideo;Video;AudioVideoEditing;\nStartupWMClass=AI Social Video Editor\n"
+        "Actions=server;\n\n[Desktop Action server]\nName=Run as a server (use it from other devices)\n"
+        f"Exec={PKG} --server --open\n")
     size_kb = sum(f.stat().st_size for f in root.rglob("*") if f.is_file() and not f.is_symlink()) // 1024
     (root / "DEBIAN").mkdir()
     (root / "DEBIAN" / "control").write_text(

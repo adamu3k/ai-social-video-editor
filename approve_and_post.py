@@ -56,6 +56,8 @@ UPLOAD_PAGES = {
     "metricool": "https://app.metricool.com/",
 }
 HAS_TITLE = {"youtube", "pinterest"}
+# set by server.py: the page is used from another computer's browser
+REMOTE = os.environ.get("AISVE_SERVER") == "1"
 
 # ------------------------------------------------------------- the queue --
 
@@ -139,18 +141,27 @@ PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
  #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#16161d;color:#fff;padding:9px 16px;border-radius:8px;font-size:14px;display:none}
 </style></head><body>
 <header><button id="back" style="display:none;float:right;background:#33333f;color:#fff"
- onclick="window.pywebview.api.go_home()">&larr; Back</button>
+ onclick="window.pywebview?window.pywebview.api.go_home():(location.href='/#proj')">&larr; Back</button>
 <h1>Approve &amp; Post</h1>
 <p>Review each video. Approve it, then post it to all your platforms at once from Metricool.</p></header>
 <main id="list"></main><div id="toast"></div>
 <script>
 const TOKEN = "TOKENVAL";
+// works at any address prefix (the desktop app serves it at /, the server at /review/<id>/)
+const BASE = location.pathname.replace(/\\/$/, '');
+const _fetch = window.fetch.bind(window);
+window.fetch = (u, o) => {
+  if (BASE) { o = Object.assign({}, o); o.headers = Object.assign({'X-AISVE': '1'}, o.headers || {}); }
+  return _fetch(typeof u === 'string' && u.startsWith('/') ? BASE + u : u, o); };
 const NICE = NICEJSON;
 const HAS_TITLE = HASTITLEJSON;
 function toast(t){ const el=document.getElementById('toast'); el.textContent=t; el.style.display='block'; clearTimeout(el._t); el._t=setTimeout(()=>el.style.display='none',2200); }
 async function call(path, body){
   const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Token':TOKEN},body:JSON.stringify(body)});
-  if(!r.ok) throw new Error(await r.text()); return r.json();
+  if(!r.ok) throw new Error(await r.text());
+  const j=await r.json();   // on the server, links open in YOUR browser instead
+  if(j&&j.url) window.open(/^https?:/.test(j.url)?j.url:BASE+'/'+j.url,'_blank');
+  return j;
 }
 function postText(p, st){
   let text=(st.caption.trim()+'\\n\\n'+st.hashtags.trim()).trim();
@@ -172,7 +183,7 @@ async function load(){
     const badge={approved:'b-approved',posted:'b-posted',rejected:'b-rejected'}[st.status]||'b-pending';
     const chosen = st.platforms || Object.keys(it.files);
     card.innerHTML = `
-      <video controls preload="metadata" src="/media/${encodeURI(first)}"></video>
+      <video controls preload="metadata" src="${BASE}/media/${encodeURI(first)}"></video>
       <div class="form">
         <div class="kind">${it.kind}<span class="badge ${badge}">${st.status}</span></div>
         <label>Title<input type="text" class="t"></label>
@@ -189,7 +200,7 @@ async function load(){
     card.querySelector('.c').value = st.caption ?? it.caption;
     card.querySelector('.h').value = st.hashtags ?? it.hashtags;
     card.querySelectorAll('.plats input').forEach(cb=>cb.onchange=()=>{
-      if(cb.checked) card.querySelector('video').src='/media/'+encodeURI(it.files[cb.value]);});
+      if(cb.checked) card.querySelector('video').src=BASE+'/media/'+encodeURI(it.files[cb.value]);});
     card.querySelector('.ok').onclick = ()=>decide(card,it,'approve');
     card.querySelector('.no').onclick = ()=>decide(card,it,'reject');
     if(st.status==='approved'||st.status==='posted') checklist(card,it,st);
@@ -294,7 +305,7 @@ async function decide(card,it,action){
 }
 load();
 function showBack(){ document.getElementById('back').style.display='block'; }
-if (window.pywebview) showBack(); else window.addEventListener('pywebviewready', showBack);
+if (window.pywebview || BASE) showBack(); else window.addEventListener('pywebviewready', showBack);
 </script></body></html>"""
 
 
@@ -401,6 +412,8 @@ def make_handler(folder, items, token, lock):
                     url = postiz.load_config()[1]
                 if not url:
                     return self.send(404, "unknown platform", "text/plain")
+                if REMOTE:
+                    return self.send(200, json.dumps({"url": url}))
                 webbrowser.open(url)
                 return self.send(200, "{}")
             item = by_id.get(req.get("id"))
@@ -415,6 +428,8 @@ def make_handler(folder, items, token, lock):
                 rel = item["files"].get(plat)
                 if not rel:
                     return self.send(404, "no file", "text/plain")
+                if REMOTE:          # server: download the file instead of a file manager
+                    return self.send(200, json.dumps({"url": "media/" + urllib.parse.quote(rel)}))
                 reveal((folder / rel).resolve())
                 return self.send(200, "{}")
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -527,3 +542,90 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ------------------------------------------- the same actions, for the server's API --
+
+_api_lock = threading.Lock()
+
+
+def api_decide(folder, item, action, platforms=None, title=None, caption=None, hashtags=None):
+    """Approve (for these platforms) or reject one video, as the Approve button does."""
+    folder = Path(folder)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _api_lock:
+        state = load_state(folder)
+        entry = state.get(item["id"], {})
+        entry.update(title=title if title is not None else entry.get("title", item["title"]),
+                     caption=caption if caption is not None else entry.get("caption", item["caption"]),
+                     hashtags=hashtags if hashtags is not None else entry.get("hashtags", item["hashtags"]),
+                     decided_at=now)
+        if action == "reject":
+            entry["status"] = "rejected"
+        elif action == "approve":
+            plats = platforms or list(item["files"])
+            entry["platforms"] = [p for p in plats if p in item["files"]]
+            entry.setdefault("posted", {})
+            done = set(entry["posted"])
+            entry["status"] = "posted" if entry["platforms"] and done >= set(entry["platforms"]) \
+                else "approved"
+        else:
+            raise ValueError("action must be approve or reject")
+        state[item["id"]] = entry
+        save_state(folder, state)
+        return entry
+
+
+def api_mark_posted(folder, item, platform, done=True, url=""):
+    folder = Path(folder)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _api_lock:
+        state = load_state(folder)
+        entry = state.get(item["id"], {})
+        if entry.get("status") not in ("approved", "posted"):
+            raise ValueError("approve it first")
+        for plat in (entry.get("platforms", []) if platform == "all" else [platform]):
+            if done:
+                entry.setdefault("posted", {})[plat] = {"at": now, "url": url}
+            else:
+                entry.get("posted", {}).pop(plat, None)
+        posted = set(entry.get("posted", {}))
+        entry["status"] = "posted" if entry.get("platforms") and posted >= set(entry["platforms"]) \
+            else "approved"
+        state[item["id"]] = entry
+        save_state(folder, state)
+        return entry
+
+
+def api_postiz(folder, item, channel_ids, mode="draft", date=""):
+    """Send an approved video to Postiz (draft or scheduled), as the review page does."""
+    folder = Path(folder)
+    entry = load_state(folder).get(item["id"], {})
+    if entry.get("status") not in ("approved", "posted"):
+        raise ValueError("Approve the video first.")
+    api, _ui, key = postiz.load_config()
+    if not api:
+        raise ValueError("Postiz isn't set up - add it in Settings.")
+    channels = postiz.list_channels(api, key)
+    if not channel_ids:
+        channel_ids = [c["id"] for c in channels if c["supported"] and not c["disabled"]
+                       and (not c["platform"] or c["platform"] in entry.get("platforms", []))]
+    result = postiz.send(folder, item, entry, channels, channel_ids, mode, date)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with _api_lock:
+        state = load_state(folder)
+        entry = state.get(item["id"], {})
+        picked = [c for c in channels if c["id"] in channel_ids]
+        mode = "schedule" if mode == "schedule" else "draft"
+        entry["postiz"] = {"at": now, "mode": mode, "date": date if mode == "schedule" else "",
+                           "channels": [c["name"] + " (" + c["identifier"] + ")" for c in picked],
+                           "result": result}
+        if mode == "schedule":
+            for c in picked:
+                if c["platform"] in entry.get("platforms", []):
+                    entry.setdefault("posted", {})[c["platform"]] = {"at": now, "url": "", "via": "postiz"}
+            if entry.get("platforms") and set(entry.get("posted", {})) >= set(entry["platforms"]):
+                entry["status"] = "posted"
+        state[item["id"]] = entry
+        save_state(folder, state)
+        return entry

@@ -47,8 +47,11 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{group}\{#AppName} (server - use it from other devices)"; Filename: "{app}\{#AppExe}"; Parameters: "--server --open"; Comment: "Runs the app as a web server with an API: open it from any browser on your network"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName} now"; Flags: nowait postinstall skipifsilent
+; after a one-click update (silent install) open the app again by itself
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent

@@ -31,6 +31,11 @@ Icon=$APP_ID
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupWMClass=AI Social Video Editor
+Actions=server;
+
+[Desktop Action server]
+Name=Run as a server (use it from other devices)
+Exec=$BIN/$APP_ID --server --open
 EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$DATA/icons/hicolor" >/dev/null 2>&1 || true

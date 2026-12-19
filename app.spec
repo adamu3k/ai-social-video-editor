@@ -14,7 +14,7 @@ datas = [(str(ROOT / "assets" / "fonts"), "assets/fonts"),
          (str(ROOT / "assets" / "icon.png"), "assets"),
          (str(ROOT / "assets" / "khaya_fbank.npz"), "assets")]
 hiddenimports = ["anthropic", "languages", "moments", "styles", "music", "ghana_asr", "version",
-                 "voiceover", "ui_html"]
+                 "voiceover", "ui_html", "server", "updater", "api_docs"]
 datas += collect_data_files("cv2")
 for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "webview",
             "kokoro_onnx", "espeakng_loader", "phonemizer"):

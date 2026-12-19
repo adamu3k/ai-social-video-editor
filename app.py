@@ -48,7 +48,10 @@ for _name in ("stdout", "stderr"):
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("PYTHONWARNINGS", "ignore")
 
-import webview                         # noqa: E402
+try:                                   # the server version has no window
+    import webview                     # noqa: E402
+except Exception:                      # pragma: no cover
+    webview = None
 import social_editor                   # noqa: E402
 import languages                       # noqa: E402
 import moments                         # noqa: E402
@@ -221,6 +224,22 @@ class LogSink(io.TextIOBase):
     def flush(self):
         pass
 
+def progress_of(log):
+    """Percent done, read from the editor's log (same rule as the page's bar)."""
+    import re
+    total = 0
+    m = re.search(r"Rendering FULL video \((\d+) file", log)
+    if m:
+        total += int(m.group(1))
+    m = re.search(r"SHORT clips -> (\d+) file", log)
+    if m:
+        total += int(m.group(1))
+    if not total:
+        stages = ["Trimming", "Cutting silences", "Transcribing", "Finding the best",
+                  "Choosing highlight", "Tracking", "Recording the AI voice"]
+        return max([0] + [(i + 1) * 3 for i, st in enumerate(stages) if st in log])
+    return int(20 + 80 * log.count("[ok]") / total)
+
 # ---- the API the page calls ---------------------------------------------------
 
 
@@ -231,6 +250,7 @@ class Api:
                     "folder": "", "lock": threading.Lock()}
         self._server = None
         self._media = MediaServer()
+        self.out_root = None            # server: projects go in one folder
         self._settings = load_settings()
         for old in ("ayrshare_key", "_ayrshare_key_set_by_app"):   # no longer used
             self._settings.pop(old, None)
@@ -392,22 +412,25 @@ class Api:
                 "version": __version__}
 
     def check_update(self):
-        import urllib.request
-        try:
-            req = urllib.request.Request(
-                "https://api.github.com/repos/adamu3k/ai-social-video-editor/releases/latest",
-                headers={"User-Agent": "ai-social-video-editor", "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                rel = json.loads(r.read())
-        except Exception as e:
-            return {"ok": False, "error": f"Couldn't check ({e})."}
-        latest = rel.get("tag_name", "").lstrip("v")
+        import updater
+        return updater.check(__version__)
 
-        def key(v):
-            return [int(x) for x in v.split(".") if x.isdigit()]
-        newer = __version__ == "dev" or (latest and key(latest) > key(__version__))
-        return {"ok": True, "latest": latest, "current": __version__, "newer": bool(newer),
-                "url": rel.get("html_url", "")}
+    def apply_update(self):
+        """The Update button: get and install the newest version, then restart."""
+        import updater
+        ok = updater.start(__version__, "requirements.txt", on_done=self._after_update)
+        return {"ok": ok}
+
+    def update_status(self):
+        import updater
+        return dict(updater.status)
+
+    def _after_update(self, res):
+        import updater
+        if self._job["running"]:            # never cut a video in half: restart later
+            updater.status["step"] = "Updated. Close and reopen the app to use the new version."
+            return
+        updater.relaunch_desktop(res)
 
     def open_url(self, url):
         import webbrowser
@@ -637,6 +660,9 @@ class Api:
         if not plats:
             return {"ok": False, "error": "Tick at least one platform."}
         argv += ["--platforms", *plats] + trim
+        if self.out_root:
+            Path(self.out_root).mkdir(parents=True, exist_ok=True)
+            argv += ["--out", str(Path(self.out_root) / (Path(video).stem + "_social"))]
         for flag, key in (("--keep-silence", "keep_silence"), ("--no-captions", "no_captions"),
                           ("--no-title", "no_title"), ("--no-tracking", "no_tracking")):
             if opts.get(key):
@@ -687,7 +713,11 @@ class Api:
             "captions_in", "moments", "logo", "logo_pos", "logo_size", "end_mode",
             "end_secs", "end_text", "end_handle", "end_file", "voiceover", "voice", "vo_volume")}
         save_settings(self._settings)
-        self._job.update(running=True, done=False, error="", folder="", log="")
+        import time as _t
+        import uuid
+        self._job.update(running=True, done=False, error="", folder="", log="",
+                         id=uuid.uuid4().hex[:12], started=_t.time(), finished=None,
+                         video=video, callback=(opts.get("callback_url") or "").strip())
         threading.Thread(target=self._run, args=(argv,), daemon=True).start()
         return {"ok": True}
 
@@ -704,8 +734,25 @@ class Api:
             self._job["error"] = f"{type(e).__name__}: {e}"
             sink.write("\n" + traceback.format_exc())
         finally:
+            import time as _t
             self._job["running"] = False
             self._job["done"] = True
+            self._job["finished"] = _t.time()
+            cb = getattr(self, "on_job_done", None)
+            if cb:
+                threading.Thread(target=cb, args=(self.job_info(),), daemon=True).start()
+
+    def job_info(self, log=False):
+        """The current / last job, for the API."""
+        with self._job["lock"]:
+            j = {k: self._job.get(k) for k in ("id", "running", "done", "error", "folder",
+                                               "started", "finished", "video")}
+            if log:
+                j["log"] = self._job["log"]
+            j["progress"] = progress_of(self._job["log"]) if j["running"] else (100 if j["done"] and not j["error"] else 0)
+        j["status"] = ("running" if j["running"] else "failed" if j["error"]
+                       else "done" if j["done"] else "idle")
+        return j
 
     def poll(self):
         with self._job["lock"]:
@@ -755,6 +802,10 @@ def main():
             except BaseException:
                 traceback.print_exc()
         return
+    # server version:  "AI Social Video Editor" --server [--port 8765] [--data DIR] ...
+    if len(sys.argv) > 1 and sys.argv[1] == "--server":
+        import server
+        return server.main(sys.argv[2:], app_module=sys.modules[__name__])
     api = Api()
     window = webview.create_window(f"{APP_NAME} {__version__}", html=MAIN_HTML, js_api=api,
                                    width=1180, height=860, min_size=(960, 680))

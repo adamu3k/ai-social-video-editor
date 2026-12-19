@@ -1,0 +1,7 @@
+# The server version: everything the app needs, without the desktop window (pywebview / Qt).
+faster-whisper>=1.1
+opencv-python-headless<5
+numpy
+anthropic>=0.70
+kokoro-onnx>=0.4      # AI voiceovers (Kokoro TTS)
+yt-dlp                # video_url: download from YouTube, Facebook, TikTok...

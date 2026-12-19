@@ -159,6 +159,7 @@ button.cut{background:#3a1518;border-color:#7a2a2a;color:#ffb4ad}
  </div>
  <div class="dgrid">
   <div>
+   <div class="card" id="dashUpd" style="display:none;border-color:#7c5cff88;background:linear-gradient(90deg,#7c5cff22,transparent)"><div class="check" style="border:0;padding:0"><span class="dot ok"></span><div class="tx"><b id="dashUpdTxt">A new version is out</b><span>One click: it downloads, installs and restarts.</span></div><button class="acc sm" onclick="go('set');doUpdate()">Update now</button></div></div>
    <div class="card" id="dashJob" style="display:none"><h2>Now making</h2><div class="status" id="dashJobTxt"></div><div class="bar"><div id="dashJobBar"></div></div><button class="sm" onclick="go('work')">Watch progress</button></div>
    <div class="card"><div class="ph" style="margin-bottom:12px"><h2 style="margin:0">Recent projects</h2><button class="sm ghost" onclick="go('proj')">See all &rarr;</button></div>
     <div class="pgrid" id="dashRecent"></div></div>
@@ -366,7 +367,8 @@ button.cut{background:#3a1518;border-color:#7a2a2a;color:#ffb4ad}
   </div>
   <div class="card">
    <h2>About</h2>
-   <div class="check"><span class="dot ok"></span><div class="tx"><b id="aboutVer"></b><span id="updTxt">Updates come from GitHub releases.</span></div><button class="sm" onclick="checkUpdate(this)">Check for updates</button></div>
+   <div class="check"><span class="dot ok"></span><div class="tx"><b id="aboutVer"></b><span id="updTxt">Updates come from GitHub.</span></div><button class="sm" onclick="checkUpdate(this)">Check for updates</button><button class="sm acc" id="updBtn" style="display:none" onclick="doUpdate()">Update now</button></div>
+   <div id="updBox" style="display:none;margin-top:10px"><div class="status" id="updStep"></div><div class="bar"><div id="updBar"></div></div></div>
    <div class="muted" style="margin-top:8px"><a href="#" style="color:var(--acc2)" onclick="pywebview.api.open_url('https://github.com/adamu3k/ai-social-video-editor');return false">github.com/adamu3k/ai-social-video-editor</a></div>
   </div>
  </div>
@@ -698,9 +700,20 @@ async function loadSettings(){ refresh(); const s=await pywebview.api.setup_stat
   showPostiz((await pywebview.api.get_settings()).postiz_status); }
 async function downloadVoice(btn){ btn.disabled=true; btn.textContent='Downloading...'; const r=await pywebview.api.voice_sample('Your voice is ready.','am_michael');
   btn.disabled=false; btn.textContent='Download now'; if(!r.ok) alert(r.error); else { const a=$('voAudio'); a.src=r.url; a.play(); } loadSettings(); }
-async function checkUpdate(btn){ btn.disabled=true; const r=await pywebview.api.check_update(); btn.disabled=false;
-  if(!r.ok){ $('updTxt').textContent=r.error; return; }
-  $('updTxt').innerHTML=r.newer?`Version ${esc(r.latest)} is out. <a href="#" style="color:var(--acc2)" onclick="pywebview.api.open_url('${r.url}');return false">Download it</a>`:'You have the latest version.'; }
+async function checkUpdate(btn){ if(btn) btn.disabled=true; $('updTxt').textContent='Checking GitHub...'; const r=await pywebview.api.check_update(); if(btn) btn.disabled=false;
+  if(!r.ok){ $('updTxt').textContent=r.error; return r; }
+  $('updBtn').style.display=r.newer?'':'none';
+  $('updTxt').innerHTML=r.newer?`New: <b>${esc(r.latest)}</b> (you have ${esc(r.current)}). Click Update now.`:`You have the latest version${r.kind==='git'?' of the code':''}.`;
+  if(r.error) $('updTxt').innerHTML+=' <span class="err">'+esc(r.error)+'</span>';
+  return r; }
+async function doUpdate(){ if(!confirm('Download and install the new version now? The app restarts when it is done.')) return;
+  const r=await pywebview.api.apply_update(); $('updBox').style.display='block'; $('updBtn').disabled=true;
+  const t=setInterval(async()=>{ let s; try{ s=await pywebview.api.update_status(); }catch(e){ $('updStep').textContent='Restarting...'; return; }
+    $('updStep').textContent=s.error?('Update failed: '+s.error):s.step; $('updStep').className='status '+(s.error?'err':s.done?'ok':'');
+    $('updBar').style.width=(s.pct||2)+'%';
+    if(s.done){ clearInterval(t); $('updBtn').disabled=false; if(s.restart&&window.AISVE_WEB) setTimeout(waitBack,3000); } },1000); }
+async function waitBack(){ $('updStep').textContent='Restarting the server...'; for(let i=0;i<120;i++){ await new Promise(r=>setTimeout(r,2000));
+  try{ const r=await fetch('/api/v1/health'); if(r.ok){ location.reload(); return; } }catch(e){} } }
 function showPostiz(st){ const el=$('pzres'); if(!st){ el.innerHTML='<div class="muted">Not connected.</div>'; return; }
   if(!st.ok){ el.innerHTML=`<div class="check" style="border:0"><span class="dot bad"></span><div class="tx"><b>Not connected</b><span>${esc(st.error)}</span></div></div>`; return; }
   const ch=st.channels||[];
@@ -730,5 +743,7 @@ window.addEventListener('pywebviewready', async ()=>{
   if(o.voiceover) $('vomode').value=o.voiceover; if(o.voice){ $('voice').value=o.voice; $('avVoice').value=o.voice; }
   if(o.vo_volume){ $('vovol').value=o.vo_volume; $('vovl').textContent=o.vo_volume; } voMode();
   $('verTxt').textContent=CH.version==='dev'?'development':'v'+CH.version; $('sideVer').textContent='';
-  loadDash(); });
+  loadDash();
+  setTimeout(async()=>{ try{ const r=await pywebview.api.check_update(); if(r.ok&&r.newer){ $('dashUpd').style.display='block';
+    $('dashUpdTxt').textContent='Version '+r.latest+' is out'; } }catch(e){} },4000); });
 </script></body></html>"""

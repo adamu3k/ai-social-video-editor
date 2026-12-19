@@ -1,0 +1,7 @@
+.venv
+build
+dist
+release
+server-data
+__pycache__
+*.pyc

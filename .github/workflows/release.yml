@@ -69,6 +69,19 @@ jobs:
           grep -q "RESULT:" smoke.log
           grep -q "clip1:" smoke.log || { echo "the AI voiceover (Kokoro) did not work in this build"; exit 1; }
           ls test_social/SHORTS/*.mp4 test_social/FULL/*.mp4
+      - name: Server mode test (the desktop app run with --server, then its API)
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          case "${{ matrix.name }}" in
+            windows) APP="dist/AI Social Video Editor/AI Social Video Editor.exe" ;;
+            linux)   APP="dist/AI Social Video Editor/AI Social Video Editor" ;;
+            *)       APP="dist/AI Social Video Editor.app/Contents/MacOS/AI Social Video Editor" ;;
+          esac
+          "$APP" --server --host 127.0.0.1 --port 8790 --data "$PWD/server-data" > server.log 2>&1 &
+          rc=0; python scripts/server_test.py http://127.0.0.1:8790 "$PWD/server-data" test.mp4 || rc=$?
+          if [ "${{ matrix.name }}" = windows ]; then taskkill //F //T //IM "AI Social Video Editor.exe" || true; else kill %1 || true; fi
+          [ $rc -eq 0 ] || { cat server.log; exit $rc; }
       - name: Window test on other Linux distros (Arch, Ubuntu 24.04)
         if: matrix.name == 'linux'
         timeout-minutes: 20
@@ -100,8 +113,53 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  server:
+    # the server version from source and as a Docker image (published to ghcr.io)
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false     # the image keeps .git (for its Update button): no token in it
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the server from source
+        timeout-minutes: 30
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          pip install -q -r requirements-server.txt
+          ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=30:duration=25 \
+                 -f lavfi -i "sine=frequency=330:duration=25" -shortest -c:v libx264 -c:a aac test.mp4
+          python server.py --host 127.0.0.1 --port 8790 --data "$PWD/sd" > server.log 2>&1 &
+          python scripts/server_test.py http://127.0.0.1:8790 "$PWD/sd" test.mp4 || { cat server.log; exit 1; }
+          kill %1; rm -rf sd server.log
+      - name: Build the Docker image and test it
+        timeout-minutes: 30
+        run: |
+          docker build --build-arg AISVE_VERSION=${{ needs.version.outputs.v }} -t aisve:test .
+          docker run -d --name aisve -p 8791:8765 aisve:test
+          for i in $(seq 1 60); do docker exec aisve test -f /data/FIRST-START.txt && break; sleep 2; done
+          mkdir -p dk && docker exec aisve cat /data/FIRST-START.txt > dk/FIRST-START.txt
+          python scripts/server_test.py http://127.0.0.1:8791 "$PWD/dk" test.mp4 || { docker logs aisve; exit 1; }
+          docker exec aisve git -C /app status -sb | head -3
+          curl -s http://127.0.0.1:8791/api/v1/health | grep -q '"${{ needs.version.outputs.v }}"' || { echo "wrong version in the image"; exit 1; }
+          docker rm -f aisve
+      - name: Publish the Docker image
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMG=ghcr.io/${GITHUB_REPOSITORY,,}
+          docker tag aisve:test "$IMG:${{ needs.version.outputs.v }}"
+          docker tag aisve:test "$IMG:latest"
+          docker push -q "$IMG:${{ needs.version.outputs.v }}"
+          docker push -q "$IMG:latest"
+
   release:
-    needs: [version, build]
+    needs: [version, build, server]
     if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -127,6 +185,8 @@ jobs:
           | **Any Linux** (Arch, Fedora, ...) | \`AI-Social-Video-Editor-$V-linux-x64.tar.gz\`: unpack, then \`bash install.sh\` (no sudo) |
           | **Mac** with Apple chip (M1-M4) | \`AI-Social-Video-Editor-$V-macos-arm64.dmg\` |
           | **Mac** with Intel chip | \`AI-Social-Video-Editor-$V-macos-x64.dmg\` |
+
+          **Server version** (web app + REST API for n8n, Make, Zapier, scripts): \`docker run -d -p 8765:8765 -v aisve:/data ghcr.io/adamu3k/ai-social-video-editor:$V\`, or run any of the files above with \`--server\`, or \`server-deploy/install-server.sh\` on a Linux server. See docs/SERVER.md and docs/API.md.
 
           ffmpeg is included. Speech models download the first time you make a video, and the AI voice (Kokoro, 120 MB) the first time you use a voiceover.
 

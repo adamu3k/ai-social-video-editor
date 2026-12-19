@@ -26,6 +26,27 @@ ffmpeg is included. Speech models download the first time you make a video.
 The apps aren't code-signed: on Windows click **More info, Run anyway**; on a Mac
 right-click the app and choose **Open**.
 
+**Updates:** Settings → About → **Update now** downloads and installs the newest
+version, then restarts the app. A banner on the Dashboard says when one is out.
+
+## Server version and API
+
+Run the same app on a server, or on the office PC, and use it from any browser, phone
+or laptop, with a password. It also has a **REST API with API keys**, so n8n, Make,
+Zapier, Pipedream or your own scripts can upload videos, make clips, edit, approve and
+post them, and get a webhook when they're done.
+
+```bash
+docker run -d -p 8765:8765 -v aisve-data:/data ghcr.io/adamu3k/ai-social-video-editor:latest
+```
+
+Or `server-deploy/install-server.sh` on any Linux server, or start the desktop app with
+`--server` (Windows has a Start menu shortcut for it). Then open `http://<server>:8765`.
+
+- **[docs/SERVER.md](docs/SERVER.md)**: installing, the password, HTTPS, updating, security
+- **[docs/API.md](docs/API.md)**: every API call, with examples for curl, Python, PowerShell, n8n, Make and Zapier
+- The server also shows its API docs at `/docs`, with **Try it** buttons, and `/api/openapi.json`
+
 ## Using it
 
 The app has four pages:
@@ -114,7 +135,10 @@ On Windows, `build_exe.bat` does the same and `Rebuild and Install.bat` also ins
 Every push to `main` makes GitHub build all versions and publish a release automatically:
 version `MAJOR.MINOR` comes from the `VERSION` file and the last number counts up by itself.
 
-Running from source: `pip install -r requirements.txt`, then `python app.py`.
+Running from source: `pip install -r requirements.txt`, then `python app.py`
+(or `python server.py` for the server version, with `requirements-server.txt`).
+`scripts/server_test.py` tests a running server end to end. `scripts/make_api_md.py`
+rewrites `docs/API.md` from `api_docs.py`.
 On Omarchy / Arch Linux, `linux/install.sh` sets that up for you.
 
 ## Credits

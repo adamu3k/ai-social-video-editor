@@ -22,3 +22,7 @@ bin/
 release/
 build/
 .venv/
+# the server version's data (uploads, projects, keys)
+server-data/
+release/
+.release-version
