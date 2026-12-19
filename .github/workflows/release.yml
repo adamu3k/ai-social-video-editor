@@ -64,9 +64,10 @@ jobs:
           "$APP" --cli smoke.log "$PWD/test.mp4" --out "$PWD/test_social" --no-ai --model tiny \
                  --platforms tiktok youtube --shorts highlights --clips 1 --clip-min 8 --clip-max 15 \
                  --keep-silence --content gameplay --end-screen card --end-handle "@test" \
-                 --logo assets/icon.png --caption-style gamer || true
+                 --logo assets/icon.png --caption-style gamer --voiceover hook || true
           cat smoke.log
           grep -q "RESULT:" smoke.log
+          grep -q "clip1:" smoke.log || { echo "the AI voiceover (Kokoro) did not work in this build"; exit 1; }
           ls test_social/SHORTS/*.mp4 test_social/FULL/*.mp4
       - name: Window test on other Linux distros (Arch, Ubuntu 24.04)
         if: matrix.name == 'linux'
@@ -78,6 +79,16 @@ jobs:
               "$img" bash /s/gui_check.sh /app
             echo "::endgroup::"
           done
+      - name: Install the .deb on a fresh Ubuntu 24.04 and open the window
+        if: matrix.name == 'linux'
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD/release:/r:ro" ubuntu:24.04 bash -c '
+            set -e; export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq && apt-get install -y -qq /r/*.deb xvfb xauth >/dev/null
+            rc=0; QT_QPA_PLATFORM=xcb xvfb-run -a timeout 40 ai-social-video-editor > /tmp/gui.log 2>&1 || rc=$?
+            tail -15 /tmp/gui.log
+            [ $rc -eq 124 ] && echo ".deb OK: installed and the window stayed up" || { echo ".deb window failed ($rc)"; exit 1; }'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -107,11 +118,12 @@ jobs:
           | Computer | File |
           |---|---|
           | **Windows 10/11** | \`AI-Social-Video-Editor-$V-windows-x64-setup.exe\` (installer) or the \`-portable.zip\` |
-          | **Linux** (x86-64) | \`AI-Social-Video-Editor-$V-linux-x64.tar.gz\`: unpack, then \`bash install.sh\` |
+          | **Ubuntu / Debian / Mint** | \`AI-Social-Video-Editor-$V-linux-x64.deb\`: double-click it, or \`sudo apt install ./AI-Social-Video-Editor-$V-linux-x64.deb\` |
+          | **Any Linux** (Arch, Fedora, ...) | \`AI-Social-Video-Editor-$V-linux-x64.tar.gz\`: unpack, then \`bash install.sh\` (no sudo) |
           | **Mac** with Apple chip (M1-M4) | \`AI-Social-Video-Editor-$V-macos-arm64.dmg\` |
           | **Mac** with Intel chip | \`AI-Social-Video-Editor-$V-macos-x64.dmg\` |
 
-          ffmpeg is included. Speech models download the first time you make a video.
+          ffmpeg is included. Speech models download the first time you make a video, and the AI voice (Kokoro, 120 MB) the first time you use a voiceover.
 
           **First open on Windows:** SmartScreen may say "Windows protected your PC" (the app isn't code-signed). Click **More info, Run anyway**.
           **First open on a Mac:** right-click the app, **Open**, then **Open** again (the app isn't notarized by Apple).

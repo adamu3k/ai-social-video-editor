@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 from collections import Counter
 from pathlib import Path
@@ -824,29 +825,51 @@ def fit_blurred(inp, W, H, out):
             f"[{out}bg][{out}fg]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
 
 
-def audio_graph(has_audio, music, length, total=None):
+def audio_graph(has_audio, music, length, total=None, voice=None):
     """Audio part of the filter graph, ending in [a]. `total` (with an end
     screen) pads the video's sound with silence to the full length. Music is
     looped, faded in/out, set to its volume and, if duck is on, pushed down
-    while the video's own sound (speech) plays."""
+    while the video's own sound (speech) plays. A voiceover (`voice`: input,
+    delay, volume) goes on top, and everything else is pushed down under it."""
     total = total or length
     norm = "loudnorm=I=-14:TP=-1:LRA=11"
     pad = f",apad=whole_dur={total:.3f}" if total > length + 0.01 else ""
-    mi = music.get("input", 1) if music else 1
-    if not music:
-        return f"[0:a]aformat=sample_rates=48000{pad},{norm}[a]" if has_audio else None
-    fade_out = max(0.0, total - 2.0)
-    m = (f"[{mi}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
-         f"volume={music['volume']:.3f},afade=t=in:d=1.0,"
-         f"afade=t=out:st={fade_out:.2f}:d=2.0,atrim=0:{total:.3f}")
-    if not has_audio:
-        return f"{m},{norm}[a]"
-    v = f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo{pad}"
-    if music["duck"]:
-        return (f"{v},asplit=2[vo][sc];{m}[mu];"
-                f"[mu][sc]sidechaincompress=threshold=0.005:ratio=20:attack=15:release=400[md];"
-                f"[vo][md]amix=inputs=2:duration=first:normalize=0,{norm}[a]")
-    return f"{v}[vo];{m}[mu];[vo][mu]amix=inputs=2:duration=first:normalize=0,{norm}[a]"
+    parts = []
+    if has_audio:
+        parts.append(f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo{pad}[v0]")
+    base = "v0" if has_audio else None
+    if music:
+        mi = music.get("input", 1)
+        fade_out = max(0.0, total - 2.0)
+        parts.append(f"[{mi}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                     f"volume={music['volume']:.3f},afade=t=in:d=1.0,"
+                     f"afade=t=out:st={fade_out:.2f}:d=2.0,atrim=0:{total:.3f}[mu]")
+        if not base:
+            base = "mu"
+        elif music["duck"]:
+            parts.append("[v0]asplit=2[vo][sc];[mu][sc]sidechaincompress=threshold=0.005:"
+                         "ratio=20:attack=15:release=400[md];"
+                         "[vo][md]amix=inputs=2:duration=first:normalize=0[bm]")
+            base = "bm"
+        else:
+            parts.append("[v0][mu]amix=inputs=2:duration=first:normalize=0[bm]")
+            base = "bm"
+    if voice:
+        d = int(float(voice.get("delay", 0.3)) * 1000)
+        parts.append(f"[{voice['input']}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                     f"volume={float(voice.get('volume', 1.0)):.2f},adelay={d}|{d},"
+                     f"apad=whole_dur={total:.3f},atrim=0:{total:.3f}[vx]")
+        if base:
+            parts.append(f"[vx]asplit=2[vx1][vsc];[{base}][vsc]sidechaincompress=threshold=0.01:"
+                         f"ratio=12:attack=20:release=500[bd];"
+                         f"[bd][vx1]amix=inputs=2:duration=first:normalize=0[am]")
+            base = "am"
+        else:
+            base = "vx"
+    if not base:
+        return None
+    parts.append(f"[{base}]{norm}[a]")
+    return ";".join(parts)
 
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
@@ -864,8 +887,10 @@ def logo_chain(idx, W, H, pos, size_pct, opacity, base, out, scale_w=None):
 
 
 def render(platform, src, meta, a, b, track, words, title, title_secs,
-           workdir, out_path, captions, music=None, brand=None, style=None):
-    """brand: {logo, logo_pos, logo_size, logo_opacity,
+           workdir, out_path, captions, music=None, brand=None, style=None,
+           voice=None, fmt_label=None):
+    """voice: {path, delay, volume} - a voiceover laid over the start.
+    brand: {logo, logo_pos, logo_size, logo_opacity,
                end: {mode: 'card'|'file', file, text, handle, secs}}"""
     kind, W, H, max_s, label = PLATFORMS[platform]
     brand = brand or {}
@@ -888,6 +913,12 @@ def render(platform, src, meta, a, b, track, words, title, title_secs,
         inputs += ["-stream_loop", "-1", "-i", str(Path(music["path"]).resolve())]
         music = dict(music, input=n_in)
         n_in += 1
+    if voice and voice.get("path"):
+        inputs += ["-i", str(Path(voice["path"]).resolve())]
+        voice = dict(voice, input=n_in)
+        n_in += 1
+    else:
+        voice = None
     logo_in = None
     if brand.get("logo"):
         inputs += ["-i", str(Path(brand["logo"]).resolve())]
@@ -936,7 +967,7 @@ def render(platform, src, meta, a, b, track, words, title, title_secs,
                  f"setpts=PTS-STARTPTS[ve]")
         g.append("[vm][ve]concat=n=2:v=1:a=0[vc]")
         vout = "vc"
-    ag = audio_graph(meta["audio"], music, length, total)
+    ag = audio_graph(meta["audio"], music, length, total, voice)
     graph = ";".join(g) + (f";{ag}" if ag else "")
     script = workdir / f"graph_{tag}.txt"
     script.write_text(graph, encoding="utf-8")
@@ -949,7 +980,7 @@ def render(platform, src, meta, a, b, track, words, title, title_secs,
             str(out_path.resolve())]
     run(cmd, cwd=workdir)
     note = f"  (trimmed to {max_s}s - platform limit)" if max_s and total >= max_s - 0.01 and kind == "full" else ""
-    print(f"    [ok] {label:26s} {total:5.1f}s -> {out_path.parent.name}/{out_path.name}{note}")
+    print(f"    [ok] {fmt_label or label:26s} {total:5.1f}s -> {out_path.parent.name}/{out_path.name}{note}")
 
 # ------------------------------------------------------------- posts.md --
 
@@ -1029,6 +1060,12 @@ def main(argv=None):
     ap.add_argument("--end-secs", type=float, default=4, help="end screen length, seconds")
     ap.add_argument("--music-credit", default="",
                     help="credit line added to every caption (needed for Creative Commons music)")
+    ap.add_argument("--voiceover", choices=["none", "hook", "script"], default="none",
+                    help="Kokoro AI voice: hook = read each video's hook at the start; "
+                         "script = read --vo-script over the full video")
+    ap.add_argument("--voice", default="am_michael", help="Kokoro voice, e.g. am_michael, af_heart, bm_george")
+    ap.add_argument("--vo-script", default="", help="text the voice reads over the full video")
+    ap.add_argument("--vo-volume", type=float, default=100, help="voiceover volume, %%")
     ap.add_argument("--silence-db", type=float, default=-35, help="silence threshold dB")
     ap.add_argument("--min-silence", type=float, default=0.5, help="shortest pause to cut, s")
     ap.add_argument("--list", action="store_true", help="list platforms and exit")
@@ -1242,31 +1279,95 @@ def main(argv=None):
         print(f"    {mp.name} at {a.music_volume:.0f}% volume"
               + (", lowered while someone talks" if duck else ""))
 
+    # voiceover (Kokoro): a WAV per video, laid over its start
+    voices = {}
+    if a.voiceover != "none":
+        step("Recording the AI voiceover (Kokoro)")
+        try:
+            import voiceover as vo
+            jobs = []
+            generic = plan["full"]["title"].strip().lower() in ("new video", "")
+            if full_p and (a.voiceover == "script" and a.vo_script.strip() or not generic):
+                jobs.append(("full", a.vo_script if a.voiceover == "script" and a.vo_script.strip()
+                             else plan["full"]["title"]))
+            for i, c in enumerate(plan["clips"], 1):
+                jobs.append((f"clip{i}", c.get("title") or c.get("on_screen_title", "")))
+            for key, text in jobs:
+                wav = workdir / f"vo_{key}.wav"
+                secs = vo.synth(text, wav, a.voice, log=print)
+                voices[key] = {"path": str(wav), "delay": 0.3,
+                               "volume": max(0.0, a.vo_volume) / 100}
+                print(f"    {key}: {secs:4.1f}s  \"{vo.speakable(text)[:70]}\"")
+        except Exception as e:
+            print(f"    voiceover skipped: {e}")
+            voices = {}
+
+    # Platforms that take the same picture shape share ONE file: 10 clips give
+    # 10 vertical videos, not 10 x (TikTok + Reels + Shorts + Snapchat).
+    def shape_groups(plats, length):
+        import math
+        end_s = float(brand.get("end", {}).get("secs") or 0) if brand.get("end") else 0
+        groups = {}
+        for p in plats:
+            _k, W, H, max_s, _l = PLATFORMS[p]
+            g = math.gcd(W, H)
+            ratio = f"{W // g}x{H // g}"
+            eff = round(min(length + end_s, max_s) if max_s else length + end_s, 1)
+            groups.setdefault((ratio, eff), []).append(p)
+        longest = {}
+        for (ratio, eff) in groups:
+            longest[ratio] = max(longest.get(ratio, 0), eff)
+        out = []
+        for (ratio, eff), ps in sorted(groups.items(), key=lambda g: -g[0][1]):
+            rep = max(ps, key=lambda p: PLATFORMS[p][1])        # biggest picture of that shape
+            tag = ratio if eff >= longest[ratio] else f"{ratio}_{int(eff)}s"
+            label = f"{tag.replace('x', ':', 1)} for " + ", ".join(
+                PLATFORMS[p][4].split(" (")[0] for p in ps)
+            out.append((rep, ps, tag, label))
+        return out
+
     # 5. full-length versions
     if full_p:
-        step(f"Rendering FULL video for {len(full_p)} platforms")
+        groups = shape_groups(full_p, meta["dur"])
+        step(f"Rendering FULL video ({len(groups)} file{'s' if len(groups) > 1 else ''}, "
+             f"for {len(full_p)} platform{'s' if len(full_p) > 1 else ''})")
         (outdir / "FULL").mkdir(exist_ok=True)
         title = None if a.no_title else plan["full"]["on_screen_title"]
-        for p in full_p:
-            out = outdir / "FULL" / f"{src.stem}_FULL_{p}.mp4"
-            render(p, work_src, meta, 0.0, meta["dur"], track, words, title, 5.0,
-                   workdir, out, captions, music, brand, a.caption_style)
+        plan["full"]["files"] = {}
+        for rep, ps, tag, label in groups:
+            out = outdir / "FULL" / f"{src.stem}_FULL_{tag}.mp4"
+            render(rep, work_src, meta, 0.0, meta["dur"], track, words, title, 5.0,
+                   workdir, out, captions, music, brand, a.caption_style,
+                   voice=voices.get("full"), fmt_label=label)
             full_files.append(out)
+            for p in ps:
+                plan["full"]["files"][p] = f"FULL/{out.name}"
 
     # 6. short clips
     if short_p and plan["clips"]:
-        step(f"Rendering {len(plan['clips'])} SHORT clips x {len(short_p)} platforms")
+        per = [shape_groups(short_p, c["end"] - c["start"]) for c in plan["clips"]]
+        n_files = sum(len(g) for g in per)
+        step(f"Rendering {len(plan['clips'])} SHORT clips -> {n_files} files "
+             f"(each shape made once and shared by your platforms)")
         (outdir / "SHORTS").mkdir(exist_ok=True)
-        for i, c in enumerate(plan["clips"], 1):
+        for i, (c, groups) in enumerate(zip(plan["clips"], per), 1):
             files = []
             title = None if a.no_title else c["on_screen_title"]
-            for p in short_p:
-                out = outdir / "SHORTS" / f"short{i}_{safe_name(c['title'], 30)}_{p}.mp4"
-                render(p, work_src, meta, c["start"], c["end"], track, words, title,
-                       3.5, workdir, out, captions, music, brand, a.caption_style)
+            c["files"] = {}
+            for rep, ps, tag, label in groups:
+                out = outdir / "SHORTS" / f"short{i}_{safe_name(c['title'], 30)}_{tag}.mp4"
+                render(rep, work_src, meta, c["start"], c["end"], track, words, title,
+                       3.5, workdir, out, captions, music, brand, a.caption_style,
+                       voice=voices.get(f"clip{i}"), fmt_label=label)
                 files.append(out)
+                for p in ps:
+                    c["files"][p] = f"SHORTS/{out.name}"
             clip_files.append(files)
 
+    plan["name"] = src.stem
+    plan["source"] = str(src.resolve())
+    plan["made"] = time.time()
+    plan["content"] = content
     write_posts(outdir, src.stem, plan, full_files, clip_files)
     shutil.rmtree(workdir, ignore_errors=True)
     print(f"\nDone! Videos + posts.md (titles, captions, hashtags) are in:\n  {outdir.resolve()}")

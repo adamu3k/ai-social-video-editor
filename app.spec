@@ -13,9 +13,11 @@ binaries = [(str(ROOT / "bin" / f"ffmpeg{EXT}"), "."), (str(ROOT / "bin" / f"ffp
 datas = [(str(ROOT / "assets" / "fonts"), "assets/fonts"),
          (str(ROOT / "assets" / "icon.png"), "assets"),
          (str(ROOT / "assets" / "khaya_fbank.npz"), "assets")]
-hiddenimports = ["anthropic", "languages", "moments", "styles", "music", "ghana_asr", "version"]
+hiddenimports = ["anthropic", "languages", "moments", "styles", "music", "ghana_asr", "version",
+                 "voiceover", "ui_html"]
 datas += collect_data_files("cv2")
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "webview"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "webview",
+            "kokoro_onnx", "espeakng_loader", "phonemizer"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hiddenimports += h
 if sys.platform == "win32":

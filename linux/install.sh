@@ -22,7 +22,7 @@ say() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 if ! command -v pacman >/dev/null; then
   echo "This installer is for Omarchy / Arch Linux (pacman not found)." >&2; exit 1
 fi
-for f in app.py social_editor.py approve_and_post.py postiz.py moments.py styles.py languages.py music.py ghana_asr.py version.py icon.png; do
+for f in app.py social_editor.py approve_and_post.py postiz.py moments.py styles.py languages.py music.py ghana_asr.py voiceover.py ui_html.py version.py icon.png; do
   [[ -f "$HERE/$f" ]] || { echo "Missing $f next to install.sh" >&2; exit 1; }
 done
 
@@ -48,7 +48,7 @@ if [[ ! -x "$DEST/venv/bin/python" ]]; then
 fi
 "$DEST/venv/bin/python" -m pip install --upgrade --quiet pip
 "$DEST/venv/bin/python" -m pip install --upgrade --quiet \
-  faster-whisper "opencv-python-headless<5" numpy anthropic pywebview onnxruntime
+  faster-whisper "opencv-python-headless<5" numpy anthropic pywebview onnxruntime kokoro-onnx
 
 say "Adding the launcher"
 mkdir -p "$BIN"

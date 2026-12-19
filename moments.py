@@ -468,11 +468,12 @@ PICK_SCHEMA = {
                     "candidate": {"type": "integer"},
                     "start": {"type": "number"}, "end": {"type": "number"},
                     "moment": {"type": "string"},
+                    "score": {"type": "integer"},
                     "title": {"type": "string"}, "on_screen_title": {"type": "string"},
                     "caption": {"type": "string"},
                     "hashtags": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["candidate", "start", "end", "moment", "title", "on_screen_title",
+                "required": ["candidate", "start", "end", "moment", "score", "title", "on_screen_title",
                              "caption", "hashtags"],
                 "additionalProperties": False,
             },
@@ -576,7 +577,8 @@ the audience speaks; Ghanaian / Nigerian expressions are welcome where they fit.
             a, b = base["start"], base["end"]
         if b - a > clip_max + 5:
             b = a + clip_max
-        c.update(start=a, end=b, kind=base["kind"])
+        c.update(start=a, end=b, kind=base["kind"],
+                 score=int(max(1, min(100, c.get("score") or base.get("pct", 70)))))
         if all(b <= x["start"] or a >= x["end"] for x in clips):
             clips.append(c)
     plan["clips"] = sorted(clips, key=lambda c: c["start"])
@@ -594,6 +596,14 @@ TITLES = {
 }
 
 
+def add_scores(cands):
+    """0-100 score for each candidate, from how strong it is next to the best one."""
+    top = max((c.get("norm", 0) for c in cands), default=0) or 1
+    for c in cands:
+        c["pct"] = int(round(55 + 44 * max(0.0, c.get("norm", 0)) / top))
+    return cands
+
+
 def plain_plan(cands, words, n_clips):
     """No AI: the strongest candidates with simple titles."""
     chosen = sorted(cands[:n_clips], key=lambda c: c["start"])
@@ -605,7 +615,8 @@ def plain_plan(cands, words, n_clips):
             first = " ".join(said[:10]).rstrip(",.") + ("..." if len(said) > 10 else "")
             title = first[:60]
         clips.append({"start": c["start"], "end": c["end"], "kind": c["kind"],
-                      "moment": c["why"], "title": title, "on_screen_title": hook,
+                      "moment": c["why"], "score": c.get("pct", 70),
+                      "title": title, "on_screen_title": hook,
                       "caption": f"{title}. Follow for more!", "hashtags": tags + ["#fyp"]})
     return clips
 
@@ -625,7 +636,7 @@ def find(src, dur, words, content="auto", kinds=None, n_clips=3, clip_min=20, cl
         log(f"    looks like: {content}")
         sc = score_timeline(atl, vtl, words, content)
     kinds = [k for k in (kinds or CONTENT_KINDS.get(content, CONTENT_KINDS["talk"])) if k in KINDS]
-    cands = candidates(sc, words, dur, kinds, n_clips, clip_min, clip_max)
+    cands = add_scores(candidates(sc, words, dur, kinds, n_clips, clip_min, clip_max))
     counts = {}
     for c in cands:
         counts[c["kind"]] = counts.get(c["kind"], 0) + 1

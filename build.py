@@ -99,6 +99,53 @@ def mac_icon():
                    check=True)
 
 
+DEB_DEPENDS = ("libc6, libgl1, libegl1, libgbm1, libnss3, libxkbcommon-x11-0, libxcb-cursor0, "
+               "libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, "
+               "libxcb-xinerama0, libx11-xcb1, libxcomposite1, libxdamage1, libxrandr2, libxtst6, "
+               "libfontconfig1, libdbus-1-3, libglib2.0-0t64 | libglib2.0-0, "
+               "libasound2t64 | libasound2")
+
+
+def make_deb(ver, app_dir):
+    """A .deb for Ubuntu / Debian / Mint: installs to /opt, adds the menu entry and
+    the `ai-social-video-editor` command. Double-click it, or: sudo apt install ./file.deb"""
+    PKG = "ai-social-video-editor"
+    debver = ver if ver[:1].isdigit() else "0.0.0~" + ver
+    root = ROOT / "build" / "deb"
+    shutil.rmtree(root, ignore_errors=True)
+    opt = root / "opt" / PKG
+    shutil.copytree(app_dir, opt, symlinks=True)
+    (root / "usr" / "bin").mkdir(parents=True)
+    launcher = root / "usr" / "bin" / PKG
+    launcher.write_text(f'#!/bin/sh\nexec "/opt/{PKG}/{NAME}" "$@"\n')
+    launcher.chmod(0o755)
+    icons = root / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps"
+    icons.mkdir(parents=True)
+    shutil.copy2(ROOT / "assets" / "icon.png", icons / f"{PKG}.png")
+    apps = root / "usr" / "share" / "applications"
+    apps.mkdir(parents=True)
+    (apps / f"{PKG}.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=AI Social Video Editor\n"
+        "Comment=Edit videos for every social platform and post them after your approval\n"
+        f"Exec={PKG}\nIcon={PKG}\nTerminal=false\n"
+        "Categories=AudioVideo;Video;AudioVideoEditing;\nStartupWMClass=AI Social Video Editor\n")
+    size_kb = sum(f.stat().st_size for f in root.rglob("*") if f.is_file() and not f.is_symlink()) // 1024
+    (root / "DEBIAN").mkdir()
+    (root / "DEBIAN" / "control").write_text(
+        f"Package: {PKG}\nVersion: {debver}\nSection: video\nPriority: optional\n"
+        f"Architecture: amd64\nInstalled-Size: {size_kb}\nDepends: {DEB_DEPENDS}\n"
+        "Maintainer: adamu3k <adamu3k@users.noreply.github.com>\n"
+        "Homepage: https://github.com/adamu3k/ai-social-video-editor\n"
+        "Description: AI video editor for social media\n"
+        " One video in, a full video and short clips for TikTok, Reels, Shorts, YouTube and\n"
+        " more: best-moment finder (gameplay, church), captions, music, logo, end screen,\n"
+        " AI voiceover, and you approve every post.\n")
+    for d in [root] + [p for p in root.rglob("*") if p.is_dir()]:
+        d.chmod(0o755)
+    out = REL / f"{SLUG}-{ver}-linux-x64.deb"
+    subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(root), str(out)], check=True)
+
+
 def package(osn, ver):
     REL.mkdir(exist_ok=True)
     dist = ROOT / "dist"
@@ -124,6 +171,10 @@ def package(osn, ver):
         shutil.copy2(ROOT / "assets" / "icon.png", stage / "icon.png")
         with tarfile.open(REL / f"{stage.name}.tar.gz", "w:gz") as t:
             t.add(stage, arcname=stage.name)
+        if shutil.which("dpkg-deb"):
+            make_deb(ver, dist / NAME)
+        else:
+            print("  dpkg-deb not found - made the .tar.gz only")
     else:
         app = dist / f"{NAME}.app"
         subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=False)

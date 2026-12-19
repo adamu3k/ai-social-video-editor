@@ -3,8 +3,9 @@
 Turn one video into ready-to-post full videos and short clips for every major
 platform. It finds the best moments the way a human editor would (kills and big
 plays in gameplay, worship songs and sermon peaks in church streams, laughs,
-reactions), adds captions in the style you pick, your logo and an end screen,
-suggests free background music, and lets you review and approve every post.
+reactions), scores each one out of 100, adds captions in the style you pick, your
+logo, an end screen and an AI voiceover, suggests free background music, and lets
+you review, trim and approve every post.
 
 Works on **Windows, Linux and Mac**, and understands **Twi, Ga, Ewe, Fante,
 Dangme, Nzema, Ghanaian and Nigerian English, Hausa, Yoruba** and ~90 other languages.
@@ -16,7 +17,8 @@ Get the latest version from **[Releases](../../releases/latest)**:
 | Computer | File |
 |---|---|
 | Windows 10/11 | `...-windows-x64-setup.exe` (or the portable `.zip`) |
-| Linux (x86-64) | `...-linux-x64.tar.gz`: unpack, then `bash install.sh` |
+| Ubuntu, Debian, Mint | `...-linux-x64.deb`: double-click, or `sudo apt install ./...deb` |
+| Any Linux (Arch, Fedora, ...) | `...-linux-x64.tar.gz`: unpack, then `bash install.sh` |
 | Mac, Apple chip | `...-macos-arm64.dmg` |
 | Mac, Intel chip | `...-macos-x64.dmg` |
 
@@ -25,6 +27,20 @@ The apps aren't code-signed: on Windows click **More info, Run anyway**; on a Ma
 right-click the app and choose **Open**.
 
 ## Using it
+
+The app has four pages:
+
+- **Dashboard**: your numbers (projects, clips, approved, posted), recent projects and a
+  setup checklist (Claude, Postiz, AI voice, speech models).
+- **Workspace**: make a new project (the steps below).
+- **Projects**: every project you've made. Open one to watch each video, switch between
+  its shapes (9:16, 2:3, 16:9...), see its score, edit the title, caption and hashtags,
+  **trim** it, add an **AI voiceover**, restore the original, or go to Review & post.
+- **Settings**: Claude key, Postiz connection (with your connected channels), AI voice and
+  speech models, and update checks.
+
+Every clip is made **once per picture shape**: 10 clips give 10 vertical videos that serve
+TikTok, Reels, Shorts and Snapchat together, not 40 copies.
 
 1. **Choose video.** It plays in the app, so you can trim it and cut out scenes on the timeline.
 2. **What's in the video?** Pick the kind of video (talking, gameplay, church service,
@@ -36,7 +52,10 @@ right-click the app and choose **Open**.
    and the required credit line is added to your captions.
 5. **Logo & end screen:** your logo in a corner, and an end screen: your logo and text over
    the last moment (blurred), or your own image or video.
-6. Tick the **platforms**, choose **Whole video, in parts** or **Only the best moments**, click
+6. **AI voiceover** (optional): Kokoro TTS reads each video's hook at the start, or your own
+   script over the full video. 12 voices; the game, music or church sound is lowered while
+   the voice speaks. It runs on your computer (120 MB download the first time).
+7. Tick the **platforms**, choose **Whole video, in parts** or **Only the best moments**, click
    **Make videos**, then **Review & approve posts**.
 
 Settings and your Claude key are stored only on your computer.
@@ -81,7 +100,8 @@ less accurate.
 ```
 python social_editor.py video.mp4 --shorts highlights --content church --language tw \
     --caption-style gospel --logo logo.png --end-screen card --end-handle "@mychurch" \
-    --music song.mp3 --music-credit "Music: ..." --captions-in English
+    --music song.mp3 --music-credit "Music: ..." --captions-in English \
+    --voiceover hook --voice bm_george
 ```
 
 Run `python social_editor.py --help` for every option and `--list` for platforms.
@@ -101,3 +121,7 @@ On Omarchy / Arch Linux, `linux/install.sh` sets that up for you.
 
 Caption fonts: Anton, Bebas Neue and Poppins (SIL Open Font License, `assets/fonts/OFL.txt`).
 Speech models: OpenAI Whisper, Ghana NLP community, Khaya AI (see Languages).
+AI voice: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0) through
+[kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (MIT), with eSpeak NG.
+Ideas for the scored shortlist and per-type presets came from
+[ClipForge](https://github.com/lowdevco/Clip-Forge) and [Clips AI](https://github.com/ClipsAI/clipsai).

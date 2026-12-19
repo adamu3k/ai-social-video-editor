@@ -23,7 +23,21 @@ SolidCompression=no
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
+WizardImageFile=wizard.bmp
+WizardSmallImageFile=wizard_small.bmp
+WizardImageStretch=yes
+AppVerName={#AppName} {#AppVersion}
+AppSupportURL=https://github.com/adamu3k/ai-social-video-editor/issues
+AppUpdatesURL=https://github.com/adamu3k/ai-social-video-editor/releases
+AppComments=Short clips, captions, music, logo, end screen and AI voiceovers from one video
+UninstallDisplayName={#AppName}
 CloseApplications=yes
+ShowLanguageDialog=no
+
+[Messages]
+WelcomeLabel1=Welcome to {#AppName}
+WelcomeLabel2=This installs {#AppName} {#AppVersion} on your computer.%n%nTurn one video into a full video and short clips for TikTok, Reels, Shorts, YouTube, Facebook and more - with the best moments found for you (gameplay, church services), captions, music, your logo, an end screen and an AI voiceover. You approve every post.%n%nNo administrator rights are needed.
+FinishedLabel=All done. {#AppName} is installed.%n%nThe first video you make downloads the speech model (about 0.5 GB), so keep the internet on.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"

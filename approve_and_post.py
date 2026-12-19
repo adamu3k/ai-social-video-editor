@@ -63,27 +63,32 @@ def build_queue(folder):
     plan = json.loads((folder / "posts.json").read_text(encoding="utf-8"))
     items = []
 
-    def files_for(subdir, prefix, mapping):
+    def files_for(subdir, prefix, mapping, recorded=None):
         out = {}
-        for plat, suffix in mapping.items():
+        if recorded:      # new projects: one file per picture shape, shared by platforms
+            for plat, name in mapping.items():
+                if recorded.get(name) and (folder / recorded[name]).exists():
+                    out[plat] = recorded[name]
+            return out
+        for plat, suffix in mapping.items():     # older projects: one file per platform
             hits = sorted((folder / subdir).glob(f"{prefix}*_{suffix}.mp4")) \
                 if (folder / subdir).exists() else []
             if hits:
                 out[plat] = str(hits[0].relative_to(folder)).replace("\\", "/")
         return out
 
-    full = files_for("FULL", "", FULL_MAP)
+    full = files_for("FULL", "", FULL_MAP, plan["full"].get("files"))
     if full:
         f = plan["full"]
         items.append({"id": "full", "kind": "Full video", "title": f["title"],
                       "caption": f["caption"], "hashtags": " ".join(f["hashtags"]),
                       "files": full})
     for i, c in enumerate(plan["clips"], 1):
-        files = files_for("SHORTS", f"short{i}_", SHORT_MAP)
+        files = files_for("SHORTS", f"short{i}_", SHORT_MAP, c.get("files"))
         if files:
             items.append({"id": f"short{i}", "kind": f"Short {i}", "title": c["title"],
                           "caption": c["caption"], "hashtags": " ".join(c["hashtags"]),
-                          "files": files})
+                          "score": c.get("score"), "files": files})
     return items
 
 
