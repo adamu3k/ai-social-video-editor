@@ -99,11 +99,15 @@ def mac_icon():
                    check=True)
 
 
-DEB_DEPENDS = ("libc6, libgl1, libegl1, libgbm1, libnss3, libxkbcommon-x11-0, libxcb-cursor0, "
-               "libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, "
-               "libxcb-xinerama0, libx11-xcb1, libxcomposite1, libxdamage1, libxrandr2, libxtst6, "
-               "libfontconfig1, libdbus-1-3, libglib2.0-0t64 | libglib2.0-0, "
-               "libasound2t64 | libasound2")
+DEB_DEPENDS = ("libc6, libgl1, libegl1, libgbm1, libnss3, libxkbcommon0, libxkbcommon-x11-0, "
+               "libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, "
+               "libxcb-shape0, libxcb-xinerama0, libxcb-xkb1, libxcb-randr0, libxcb-shm0, libxcb-sync1, "
+               "libxcb-xfixes0, libxcb-render0, libxcb-glx0, libx11-6, libx11-xcb1, libxext6, "
+               "libxrender1, libxi6, libxfixes3, libxcomposite1, libxdamage1, libxrandr2, libxtst6, "
+               "libxkbfile1, libfontconfig1, libfreetype6, libharfbuzz0b, libexpat1, libdbus-1-3, "
+               "libglib2.0-0t64 | libglib2.0-0, libasound2t64 | libasound2, "
+               "libpng16-16t64 | libpng16-16, zlib1g, libwayland-client0, libwayland-cursor0, "
+               "libwayland-egl1, fonts-dejavu-core")
 
 
 def make_deb(ver, app_dir):

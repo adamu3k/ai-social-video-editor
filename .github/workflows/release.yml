@@ -88,7 +88,12 @@ jobs:
             apt-get update -qq && apt-get install -y -qq /r/*.deb xvfb xauth >/dev/null
             rc=0; QT_QPA_PLATFORM=xcb xvfb-run -a timeout 40 ai-social-video-editor > /tmp/gui.log 2>&1 || rc=$?
             tail -15 /tmp/gui.log
-            [ $rc -eq 124 ] && echo ".deb OK: installed and the window stayed up" || { echo ".deb window failed ($rc)"; exit 1; }'
+            if [ $rc -eq 124 ]; then echo ".deb OK: installed and the window stayed up"; exit 0; fi
+            echo ".deb window failed ($rc). Libraries the app could not find:"
+            cd "/opt/ai-social-video-editor/_internal"
+            for f in PyQt6/*.so PyQt6/Qt6/lib/*.so.6 PyQt6/Qt6/plugins/platforms/*.so; do
+              LD_LIBRARY_PATH=$PWD ldd "$f" 2>/dev/null | grep -E "not found"; done | sort | uniq -c
+            exit 1'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
