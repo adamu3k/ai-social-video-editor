@@ -198,6 +198,16 @@ def find_speech_segments(src, dur, noise_db, min_silence, pad):
 CUT_FPS = 30
 
 
+def any_of(terms):
+    """Join ffmpeg expressions with +, grouped in halves. A plain a+b+c+... nests
+    one level deeper per term, and ffmpeg refuses expressions nested too deep
+    ("Cannot allocate memory"), so a long video with many cuts would fail."""
+    if len(terms) == 1:
+        return terms[0]
+    mid = len(terms) // 2
+    return f"({any_of(terms[:mid])}+{any_of(terms[mid:])})"
+
+
 def cut_silences(src, dst, segments, has_audio):
     """Keep only `segments`. Video is first made constant 30 fps and audio is
     split into 1/30 s blocks, and every cut is snapped to that same 1/30 s grid,
@@ -215,7 +225,7 @@ def cut_silences(src, dst, segments, has_audio):
     # keep a frame/block when a <= t < b; the limits sit half a frame early so
     # a frame time never lands right on a limit (no rounding off-by-one)
     h = 0.5 / f
-    expr = "+".join(f"gte(t,{a - h:.5f})*lt(t,{b - h:.5f})" for a, b in snapped)
+    expr = any_of([f"gte(t,{a - h:.5f})*lt(t,{b - h:.5f})" for a, b in snapped])
     graph = f"[0:v]fps={f},select='{expr}',setpts=N/{f}/TB[v]"
     if has_audio:
         graph += (f";[0:a]aresample=48000,asetnsamples=n={48000 // f}:p=1,"
