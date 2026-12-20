@@ -46,6 +46,8 @@ for _name in ("stdout", "stderr"):
         setattr(sys, _name, io.StringIO())
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+# plain downloads: they resume, and the Download buttons can show progress
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("PYTHONWARNINGS", "ignore")
 
 try:                                   # the server version has no window
@@ -57,6 +59,7 @@ import languages                       # noqa: E402
 import moments                         # noqa: E402
 import music as music_finder           # noqa: E402
 import voiceover                       # noqa: E402
+import model_store                     # noqa: E402
 import styles                          # noqa: E402
 from version import __version__        # noqa: E402
 import approve_and_post                # noqa: E402
@@ -398,18 +401,24 @@ class Api:
     # ---- dashboard -------------------------------------------------------------
     def setup_status(self):
         s = self._settings
-        hf = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
-        whisper = [m for m in ("base", "small", "medium")
-                   if (hf / f"models--Systran--faster-whisper-{m}").exists()]
-        try:
-            import ghana_asr
-            ga = all((ghana_asr.model_dir() / f).exists() for f in ghana_asr.FILES)
-        except Exception:
-            ga = False
+        whisper = [m for m in ("base", "small", "medium") if model_store.is_ready(f"whisper-{m}")]
+        ga = model_store.is_ready("khaya")
         return {"claude": bool(s.get("anthropic_key") or os.environ.get("ANTHROPIC_API_KEY")),
                 "postiz": s.get("postiz_status") if s.get("postiz_key") else None,
                 "voice": voiceover.is_ready(), "whisper": whisper, "ghana": ga,
                 "version": __version__}
+
+    # ---- AI models ---------------------------------------------------------------
+    def models(self):
+        return model_store.status()
+
+    def download_models(self, ids):
+        """ids: a list of model ids, "needed" or "all"."""
+        if ids == "needed":
+            ids = list(model_store.NEEDED)
+        elif ids == "all":
+            ids = list(model_store.MODELS)
+        return model_store.start(ids or [])
 
     def check_update(self):
         import updater
@@ -807,6 +816,8 @@ def main():
         import server
         return server.main(sys.argv[2:], app_module=sys.modules[__name__])
     api = Api()
+    if "--get-models" in sys.argv[1:]:     # ticked in the installer
+        api.download_models("needed")
     window = webview.create_window(f"{APP_NAME} {__version__}", html=MAIN_HTML, js_api=api,
                                    width=1180, height=860, min_size=(960, 680))
     api._window = window

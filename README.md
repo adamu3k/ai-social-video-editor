@@ -22,7 +22,7 @@ Get the latest version from **[Releases](../../releases/latest)**:
 | Mac, Apple chip | `...-macos-arm64.dmg` |
 | Mac, Intel chip | `...-macos-x64.dmg` |
 
-ffmpeg is included. Speech models download the first time you make a video.
+ffmpeg is included. Get the AI models with one click in Settings → AI models (or tick the box in the Windows installer); any you skip download the first time they are needed.
 The apps aren't code-signed: on Windows click **More info, Run anyway**; on a Mac
 right-click the app and choose **Open**.
 

@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -40,7 +41,15 @@ def model_dir():
     return d
 
 
+_download_lock = threading.Lock()
+
+
 def ensure_model(log=print):
+    with _download_lock:
+        return _ensure_model(log)
+
+
+def _ensure_model(log):
     d = model_dir()
     for name in FILES:
         dest = d / name

@@ -159,6 +159,7 @@ button.cut{background:#3a1518;border-color:#7a2a2a;color:#ffb4ad}
  </div>
  <div class="dgrid">
   <div>
+ <div class="card" id="dashMd" style="display:none"><div class="check"><span class="dot warn"></span><div class="tx"><b>AI models</b><span id="dashMdTxt"></span></div><button class="sm acc" id="dashMdBtn" onclick="getModels('needed')">Download</button></div></div>
    <div class="card" id="dashUpd" style="display:none;border-color:#7c5cff88;background:linear-gradient(90deg,#7c5cff22,transparent)"><div class="check" style="border:0;padding:0"><span class="dot ok"></span><div class="tx"><b id="dashUpdTxt">A new version is out</b><span>One click: it downloads, installs and restarts.</span></div><button class="acc sm" onclick="go('set');doUpdate()">Update now</button></div></div>
    <div class="card" id="dashJob" style="display:none"><h2>Now making</h2><div class="status" id="dashJobTxt"></div><div class="bar"><div id="dashJobBar"></div></div><button class="sm" onclick="go('work')">Watch progress</button></div>
    <div class="card"><div class="ph" style="margin-bottom:12px"><h2 style="margin:0">Recent projects</h2><button class="sm ghost" onclick="go('proj')">See all &rarr;</button></div>
@@ -357,13 +358,15 @@ button.cut{background:#3a1518;border-color:#7a2a2a;color:#ffb4ad}
  <div>
   <div class="card">
    <h2>AI voice (Kokoro)</h2>
-   <div class="check"><span class="dot" id="voDot"></span><div class="tx"><b id="voTitle">Voice model</b><span id="voSub"></span></div><button class="sm" onclick="downloadVoice(this)">Download now</button></div>
+   <div class="check"><span class="dot" id="voDot"></span><div class="tx"><b id="voTitle">Voice model</b><span id="voSub"></span></div><button class="sm" id="voBtn" onclick="voiceButton(this)"></button></div>
    <div class="muted" style="margin-top:6px">Kokoro TTS (Apache-2.0) runs on this computer: no account, no cost. 12 voices, English (US, UK), Spanish and French.</div>
   </div>
   <div class="card">
-   <h2>Speech recognition</h2>
+   <h2>AI models</h2>
+   <div class="muted">Download them now, so your first video starts right away. They stay on this computer.</div>
    <div id="asrList"></div>
-   <div class="muted" style="margin-top:6px">Models download the first time they're needed. Twi uses the Ghana NLP Whisper model; Ga, Ewe, Fante, Dangme and Nzema use Khaya AI's model.</div>
+   <div class="row" style="margin-top:10px;flex-wrap:wrap"><button class="acc" style="flex:0 0 auto" id="mdNeed" onclick="getModels('needed')">Download what I need</button><button style="flex:0 0 auto" id="mdAll" onclick="getModels('all')">Download everything</button></div>
+   <div class="muted" style="margin-top:6px">Anything you skip downloads by itself the first time it's needed. Twi uses the Ghana NLP Whisper model; Ga, Ewe, Fante, Dangme and Nzema use Khaya AI's model.</div>
   </div>
   <div class="card">
    <h2>About</h2>
@@ -612,8 +615,8 @@ async function loadDash(){
   const rows=[
    [s.claude?'ok':'warn','Claude AI', s.claude?'Connected: AI titles, captions and best-moment picking':'Not set: simple built-in titles are used','set'],
    [pz?(pz.ok?'ok':'bad'):'', 'Postiz', pz?(pz.ok?`Connected &middot; ${pz.channels.filter(c=>!c.disabled).length} channel(s)`:'Connection problem &ndash; open Settings'):'Not connected (optional)','set'],
-   [s.voice?'ok':'', 'AI voice (Kokoro)', s.voice?'Ready':'Downloads on first use (120 MB)','set'],
-   [s.whisper.length?'ok':'', 'Speech recognition', s.whisper.length?'Ready: '+s.whisper.join(', '):'Downloads on first video (~0.5 GB)','set'],
+   [s.voice?'ok':'', 'AI voice (Kokoro)', s.voice?'Ready':'Not downloaded yet (120 MB)','set'],
+   [s.whisper.length?'ok':'', 'Speech recognition', s.whisper.length?'Ready: '+s.whisper.join(', '):'Not downloaded yet (~0.5 GB)','set'],
    [s.ghana?'ok':'', 'Ga / Ewe / Fante model', s.ghana?'Ready':'Downloads when you pick one of those languages','set']];
   $('setupList').innerHTML=rows.map(r=>`<div class="check"><span class="dot ${r[0]}"></span><div class="tx"><b>${r[1]}</b><span>${r[2]}</span></div>${r[0]==='ok'?'':`<button class="sm" onclick="go('${r[3]}')">Set up</button>`}</div>`).join('');
 }
@@ -694,12 +697,29 @@ function voMode(){ $('voScriptBox').style.display=$('vomode').value==='script'?'
 async function loadSettings(){ refresh(); const s=await pywebview.api.setup_status();
   $('voDot').className='dot '+(s.voice?'ok':''); $('voTitle').textContent=s.voice?'Voice model ready':'Voice model not downloaded yet';
   $('voSub').textContent=s.voice?'Kokoro 82M (8-bit), 12 voices':'120 MB, downloads the first time a voiceover is made';
-  $('asrList').innerHTML=[['Whisper (most languages)',s.whisper.length?'Ready: '+s.whisper.join(', '):'Downloads with your first video',s.whisper.length],
-    ['Ga, Ewe, Fante, Dangme, Nzema (Khaya AI)',s.ghana?'Ready':'Downloads when needed (610 MB)',s.ghana]].map(r=>`<div class="check"><span class="dot ${r[2]?'ok':''}"></span><div class="tx"><b>${r[0]}</b><span>${r[1]}</span></div></div>`).join('');
+  $('voBtn').innerHTML=s.voice?'&#9654; Listen':'Download'; loadModels();
   $('aboutVer').textContent='AI Social Video Editor '+(s.version==='dev'?'(development copy)':'v'+s.version);
   showPostiz((await pywebview.api.get_settings()).postiz_status); }
-async function downloadVoice(btn){ btn.disabled=true; btn.textContent='Downloading...'; const r=await pywebview.api.voice_sample('Your voice is ready.','am_michael');
-  btn.disabled=false; btn.textContent='Download now'; if(!r.ok) alert(r.error); else { const a=$('voAudio'); a.src=r.url; a.play(); } loadSettings(); }
+async function voiceButton(btn){ if($('voDot').className.indexOf('ok')<0){ getModels(['voice']); return; }
+  btn.disabled=true; btn.textContent='Making voice...'; const r=await pywebview.api.voice_sample('Your voice is ready.','am_michael'); btn.disabled=false; btn.innerHTML='&#9654; Listen';
+  if(!r.ok) alert(r.error); else { const a=$('voAudio'); a.src=r.url; a.play(); } }
+/* AI models: download buttons and progress */
+let mdTimer=null, mdRun=false;
+const mb=n=>n>=1000?(n/1000).toFixed(1)+' GB':n+' MB';
+async function getModels(ids){ const r=await pywebview.api.download_models(ids); if(!r.ok){ alert(r.error); return; } loadModels(); }
+async function loadModels(){ const s=await pywebview.api.models(), M=s.models, left=f=>M.filter(m=>f(m)&&(m.state==='missing'||m.state==='error'));
+  $('asrList').innerHTML=M.map(m=>{ const sub={ready:'Ready',downloading:`Downloading ${m.pct}% of ${mb(m.mb)}`,queued:'Waiting for its turn',missing:mb(m.mb),error:'Failed: '+esc(m.error)}[m.state];
+    const btn=m.state==='missing'||m.state==='error'?`<button class="sm" onclick="getModels(['${m.id}'])">${m.state==='error'?'Try again':'Download'}</button>`:'';
+    return `<div class="check"><span class="dot ${{ready:'ok',downloading:'warn',queued:'warn',error:'bad'}[m.state]||''}"></span><div class="tx"><b>${esc(m.name)}</b><span>${esc(m.about)}<br>${sub}</span>${m.state==='downloading'?`<div class="bar" style="margin-top:6px"><div style="width:${m.pct}%"></div></div>`:''}</div>${btn}</div>`; }).join('');
+  const need=left(m=>m.needed), all=left(()=>true), sum=l=>mb(l.reduce((a,m)=>a+m.mb,0));
+  $('mdNeed').style.display=need.length?'':'none'; $('mdNeed').textContent=`Download what I need (${sum(need)})`;
+  $('mdAll').style.display=all.length?'':'none'; $('mdAll').textContent=`Download everything (${sum(all)})`;
+  const cur=M.find(m=>m.state==='downloading');
+  $('dashMd').style.display=need.length||s.running?'block':'none'; $('dashMdBtn').style.display=s.running?'none':'';
+  $('dashMdTxt').textContent=s.running?(cur?`Downloading ${cur.name}: ${cur.pct}%`:'Starting the download'):`Get the AI models (${sum(need)}) so your first video starts right away`;
+  clearTimeout(mdTimer); if(s.running) mdTimer=setTimeout(loadModels,1000);
+  else if(mdRun){ toast(M.some(m=>m.state==='error')?'Some models could not be downloaded':'Models are ready'); loadDash(); loadSettings(); }
+  mdRun=s.running; }
 async function checkUpdate(btn){ if(btn) btn.disabled=true; $('updTxt').textContent='Checking GitHub...'; const r=await pywebview.api.check_update(); if(btn) btn.disabled=false;
   if(!r.ok){ $('updTxt').textContent=r.error; return r; }
   $('updBtn').style.display=r.newer?'':'none';
@@ -743,7 +763,7 @@ window.addEventListener('pywebviewready', async ()=>{
   if(o.voiceover) $('vomode').value=o.voiceover; if(o.voice){ $('voice').value=o.voice; $('avVoice').value=o.voice; }
   if(o.vo_volume){ $('vovol').value=o.vo_volume; $('vovl').textContent=o.vo_volume; } voMode();
   $('verTxt').textContent=CH.version==='dev'?'development':'v'+CH.version; $('sideVer').textContent='';
-  loadDash();
+  loadDash(); loadModels();
   setTimeout(async()=>{ try{ const r=await pywebview.api.check_update(); if(r.ok&&r.newer){ $('dashUpd').style.display='block';
     $('dashUpdTxt').textContent='Version '+r.latest+' is out'; } }catch(e){} },4000); });
 </script></body></html>"""

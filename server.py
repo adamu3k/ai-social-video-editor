@@ -703,7 +703,7 @@ button{margin-top:12px;width:100%;padding:11px;border:0;border-radius:8px;backgr
 RPC_OK = {"get_settings", "poll", "voice_sample", "setup_status", "projects", "check_update",
           "use_music", "update_status", "update_item", "trim_clip", "test_postiz", "suggest_music",
           "set_postiz", "set_key", "restore_clip", "project", "preview_url", "forget_project",
-          "clear_postiz", "choices", "add_voice", "apply_update"}
+          "models", "download_models", "clear_postiz", "choices", "add_voice", "apply_update"}
 FOLDER_FIRST = {"project", "trim_clip", "restore_clip", "add_voice", "update_item"}
 
 

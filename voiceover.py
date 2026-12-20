@@ -7,6 +7,7 @@ voiceover is made and kept in the app's cache folder. No account or key is neede
 import json
 import os
 import sys
+import threading
 import urllib.request
 import wave
 from pathlib import Path
@@ -51,7 +52,15 @@ def is_ready():
     return all((d / n).exists() and (d / n).stat().st_size > size for n, size in FILES.items())
 
 
+_download_lock = threading.Lock()
+
+
 def ensure_model(log=print):
+    with _download_lock:
+        return _ensure_model(log)
+
+
+def _ensure_model(log):
     d = cache_dir()
     d.mkdir(parents=True, exist_ok=True)
     for name, size in FILES.items():
