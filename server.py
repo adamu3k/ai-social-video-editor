@@ -473,7 +473,7 @@ class Jobs:
         j["job_ref"] = api._job.get("id")
         while api._job["running"]:
             time.sleep(1)
-            j["progress"] = core.progress_of(api._job["log"])
+            j["progress"] = int(core.job_progress.snapshot()["pct"])
         log = api._job["log"]
         (DATA / "logs").mkdir(exist_ok=True)
         (DATA / "logs" / f"{j['id']}.log").write_text(log, encoding="utf-8")
@@ -1160,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 2 and method == "GET":
                 out = public_job(j, base)
                 if j["status"] == "running":
-                    out["progress"] = core.progress_of(api._job["log"])
+                    out["progress"] = int(core.job_progress.snapshot()["pct"])
                 if "log" in q:
                     out["log"] = JOBS.log(j)
                 if j["status"] == "done" and j.get("folder") and Path(j["folder"]).exists():

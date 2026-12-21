@@ -30,6 +30,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -37,9 +38,11 @@ import shutil
 import subprocess
 import time
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
+import job_progress
 import languages
 import moments
 import styles
@@ -75,8 +78,34 @@ def run(cmd, cwd=None):
                        encoding="utf-8", errors="replace")
     if r.returncode != 0:
         print(r.stderr[-3000:])
-        raise RuntimeError(f"Command failed: {cmd[0]} (exit {r.returncode})")
+        raise RuntimeError(why_failed(cmd, r.returncode, r.stderr))
     return r
+
+
+def why_failed(cmd, code, err):
+    if "No space left on device" in err:
+        return ("The disk is full. Free some space, then make the video again: "
+                "the parts already finished are kept.")
+    return f"Command failed: {cmd[0]} (exit {code})"
+
+
+def run_ffmpeg(cmd, secs, cwd=None):
+    """Run ffmpeg and report how far it is; `secs` is the length of the result."""
+    cmd = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    with tempfile.TemporaryFile() as err:       # a file: a full pipe would block ffmpeg
+        p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=err, text=True, encoding="utf-8", errors="replace")
+        for line in p.stdout:
+            m = re.match(r"out_time_us=(\d+)", line)
+            if m and secs > 0:
+                job_progress.tick(int(m.group(1)) / 1e6 / secs)
+        code = p.wait()
+        err.seek(0)
+        text = err.read().decode("utf-8", "replace")
+        if code:
+            print(text[-3000:])
+            raise RuntimeError(why_failed(cmd, code, text))
+    return text
 
 
 def probe(path):
@@ -89,8 +118,51 @@ def probe(path):
     for sd in v.get("side_data_list", []):
         if "rotation" in sd and abs(int(float(sd["rotation"]))) in (90, 270):
             w, h = h, w
-    return {"w": w, "h": h, "dur": float(info["format"]["duration"]),
-            "audio": has_audio}
+    dur = float(info["format"]["duration"])
+    rate = float(v.get("bit_rate") or 0) or Path(path).stat().st_size * 8 / max(dur, 0.1)
+    if v.get("codec_name") not in ("h264", "mpeg4", "mpeg2video", "mjpeg"):
+        rate *= 2                    # HEVC, VP9, AV1: the same quality needs more in H.264
+    return {"w": w, "h": h, "dur": dur, "audio": has_audio, "rate": rate}
+
+
+def rate_cap(src_rate, headroom, least):
+    """Highest bitrate worth using: far above the original only fills the disk."""
+    return int(max(least, src_rate * headroom))
+
+
+def cap_args(cap):
+    return ["-maxrate", str(cap), "-bufsize", str(cap * 2)]
+
+
+def cut_cap(rate):
+    return rate_cap(rate, 1.6, 8e6)
+
+
+def out_cap(rate):
+    return rate_cap(rate, 1.25, 6e6)
+
+
+def file_key(path):
+    st = Path(path).stat()
+    return [str(Path(path).resolve()), st.st_size, int(st.st_mtime)]
+
+
+def load_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def check_space(folder, need):
+    """Stop at the start, not hours later, when the videos can't fit on the disk."""
+    free = shutil.disk_usage(folder).free
+    if free < need * 0.7:            # the estimate is on the high side
+        sys.exit(f"Not enough disk space: this video needs about {need / 1e9:.0f} GB and "
+                 f"{free / 1e9:.0f} GB is free. Free some space, or choose fewer platforms "
+                 f"(YouTube and Facebook each make a full-length video).")
+    if free < need:
+        print(f"    disk space is tight: about {need / 1e9:.0f} GB needed, {free / 1e9:.0f} GB free")
 
 
 def step(msg):
@@ -168,12 +240,10 @@ def intersect(segs, keep):
 # --------------------------------------------------------- 1. silence cut --
 
 def find_speech_segments(src, dur, noise_db, min_silence, pad):
-    r = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-i", str(src), "-vn", "-af",
-         f"silencedetect=n={noise_db}dB:d={min_silence}", "-f", "null", "-"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
-    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    log = run_ffmpeg(["ffmpeg", "-hide_banner", "-i", str(src), "-vn", "-af",
+                      f"silencedetect=n={noise_db}dB:d={min_silence}", "-f", "null", "-"], dur)
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", log)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", log)]
     if len(ends) < len(starts):
         ends.append(dur)
     keep, cursor = [], 0.0
@@ -208,7 +278,7 @@ def any_of(terms):
     return f"({any_of(terms[:mid])}+{any_of(terms[mid:])})"
 
 
-def cut_silences(src, dst, segments, has_audio):
+def cut_silences(src, dst, segments, has_audio, cap=None):
     """Keep only `segments`. Video is first made constant 30 fps and audio is
     split into 1/30 s blocks, and every cut is snapped to that same 1/30 s grid,
     so exactly as much sound as picture is kept at every cut: no A/V drift, even
@@ -236,8 +306,9 @@ def cut_silences(src, dst, segments, has_audio):
            "-/filter_complex", str(script), "-map", "[v]"]
     if has_audio:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "256k"]
-    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(dst)]
-    run(cmd)
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+            *(cap_args(cap) if cap else []), str(dst)]
+    run_ffmpeg(cmd, sum(b - a for a, b in snapped))
 
 # ------------------------------------------------------- 2. transcription --
 
@@ -266,7 +337,11 @@ def transcribe(src, model_size, language, custom_model=None):
         model = WhisperModel(model_id, device=device, compute_type=ctype)
         segs, info = model.transcribe(audio, word_timestamps=True, language=lang["lang"],
                                       initial_prompt=lang["prompt"], vad_filter=True)
-        return list(segs), info
+        out = []
+        for s in segs:                       # they come one by one, as they are heard
+            out.append(s)
+            job_progress.tick(s.end / max(info.duration, 0.1))
+        return out, info
     try:
         segs, info = go("cuda", "float16")
     except Exception:
@@ -275,7 +350,8 @@ def transcribe(src, model_size, language, custom_model=None):
              for s in segs for w in (s.words or []) if w.word.strip()]
     shown = lang["label"] if lang["code"] != "auto" else info.language
     print(f"    language: {shown}, words: {len(words)}")
-    return words, (lang["code"] if lang["code"] != "auto" else info.language)
+    return words, (lang["code"] if lang["code"] != "auto" else
+                   info.language + ("?" if info.language_probability < 0.5 else ""))
 
 
 def translate_words(words, target="English", model=None):
@@ -583,13 +659,14 @@ def split_parts(dur, sentences, words, part_max):
     return parts
 
 
-def parts_plan(plan, dur, sentences, words, part_max):
+def parts_plan(plan, dur, sentences, words, part_max, quote=True):
     full = plan["full"]
     spans = split_parts(dur, sentences, words, part_max)
     n = len(spans)
     clips = []
     for i, (a, b) in enumerate(spans, 1):
-        first = next((s["text"] for s in sentences if s["start"] >= a - 0.05 and s["start"] < b), "")
+        first = next((s["text"] for s in sentences if s["start"] >= a - 0.05 and s["start"] < b),
+                     "") if quote else ""
         label = f"Part {i}/{n}" if n > 1 else ""
         title = f"{full['title']} ({label})" if label else full["title"]
         hook = short_title(f"{label}: {full['on_screen_title']}" if label else full["on_screen_title"], 6)
@@ -600,6 +677,32 @@ def parts_plan(plan, dur, sentences, words, part_max):
                       "caption": cap, "hashtags": list(full["hashtags"])[:6]})
     plan["clips"] = clips
     return plan
+
+
+# languages Whisper finds by itself but writes down badly (the ones with their own
+# model, like Twi, are fine once they are chosen in the app)
+ROUGH_LANGS = {"yo", "ha", "ln", "sn", "so", "am", "mg", "haw", "mi", "la", "jw", "su",
+               "sa", "sd", "bo", "my", "km", "lo", "tk", "tt", "ba", "fo", "yi", "ht", "nn"}
+PLAIN = {"church": ("Church service", ["#church", "#worship", "#faith", "#gospel"]),
+         "music": ("Live music", ["#music", "#live", "#performance"]),
+         "gameplay": ("Gameplay", ["#gaming", "#gameplay", "#gamer"]),
+         "funny": ("Funny moments", ["#funny", "#comedy", "#lol"])}
+
+
+def plain_titles(plan, content):
+    """Simple titles, for speech too badly recognised to quote."""
+    name, tags = PLAIN.get(content, ("New video", ["#video"]))
+    plan["full"].update(title=name, on_screen_title=name, caption=f"{name}. Follow for more!",
+                        hashtags=tags + ["#fyp", "#viral"])
+    for c in plan["clips"]:
+        if c.get("kind") in ("talk", "preaching"):
+            title, hook, t = moments.TITLES[c["kind"]]
+        elif c.get("kind"):
+            continue                 # these never quote the speech
+        else:
+            title, hook, t = name, name, tags
+        c.update(title=title, on_screen_title=hook, caption=f"{title}. Follow for more!",
+                 hashtags=t + ["#fyp"])
 
 
 def clean_plan(plan, dur, clip_max):
@@ -746,8 +849,11 @@ def track_faces(src, sample_fps=2.0):
     cap = cv2.VideoCapture(str(src))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     step_n = max(1, int(round(fps / sample_fps)))
+    frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
     pts, idx, sampled = [], 0, 0
     while cap.grab():
+        if frames > 0 and idx % 300 == 0:
+            job_progress.tick(idx / frames)
         if idx % step_n == 0:
             ok, frame = cap.retrieve()
             if ok:
@@ -986,9 +1092,24 @@ def render(platform, src, meta, a, b, track, words, title, title_secs,
     if ag:
         cmd += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     cmd += ["-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+            *cap_args(out_cap(meta["rate"])),
             "-profile:v", "high", "-r", "30", "-movflags", "+faststart",
             str(out_path.resolve())]
-    run(cmd, cwd=workdir)
+    # made by an earlier run that was stopped, with exactly these settings: keep it
+    made_file = workdir / "made.json"
+    made = load_json(made_file) or {}
+    texts = [(workdir / f).read_text(encoding="utf-8")
+             for f in (ass_file, f"end_{tag}.ass", f"crop_{tag}.cmd") if (workdir / f).exists()]
+    used = [file_key(p) for p in (src, (music or {}).get("path"), (voice or {}).get("path"),
+                                  brand.get("logo"), end.get("file")) if p]
+    key = hashlib.sha1(json.dumps([cmd, graph, texts, used]).encode()).hexdigest()
+    if made.get(out_path.name) == key and out_path.exists():
+        print("    (made before the last stop, kept)")
+    else:
+        run_ffmpeg(cmd, total, cwd=workdir)
+        made[out_path.name] = key
+        made_file.write_text(json.dumps(made), encoding="utf-8")
+    job_progress.tick(1)
     note = f"  (trimmed to {max_s}s - platform limit)" if max_s and total >= max_s - 0.01 and kind == "full" else ""
     print(f"    [ok] {fmt_label or label:26s} {total:5.1f}s -> {out_path.parent.name}/{out_path.name}{note}")
 
@@ -1117,7 +1238,24 @@ def main(argv=None):
 
     meta = probe(src)
     orig_dur = meta["dur"]
+    src_rate = meta["rate"]
     print(f"Input: {src.name}  {meta['w']}x{meta['h']}  {orig_dur:.1f}s")
+
+    # the steps for the progress bar, weighted by how long each one takes
+    def shapes(plats):
+        return len({PLATFORMS[p][1] / PLATFORMS[p][2] for p in plats})
+    full_secs = sum(min(orig_dur, PLATFORMS[p][3] or orig_dur) for p in full_p)
+    short_secs = shapes(short_p) * (orig_dur if a.shorts == "parts" else
+                                    min(orig_dur, a.clips * (a.clip_min + a.clip_max) / 2))
+    job_progress.plan([
+        ("cut", "Cutting the silences", 0.45 * orig_dur),
+        ("speech", "Listening to the speech", 0.3 * orig_dur if meta["audio"] else 0),
+        ("moments", "Finding the best moments",
+         0.08 * orig_dur if a.shorts == "highlights" and short_p else 0.01 * orig_dur),
+        ("faces", "Following the speaker's face", 0 if a.no_tracking else 0.15 * orig_dur),
+        ("voice", "Recording the AI voice", 0 if a.voiceover == "none" else 60),
+        ("full", "Making the full videos", 0.75 * full_secs),
+        ("shorts", "Making the short videos", 0.75 * short_secs)])
 
     # 0. your trim and scene cuts, then 1. silence removal - done in one pass
     try:
@@ -1135,24 +1273,57 @@ def main(argv=None):
     segs = keep
     if not a.keep_silence and meta["audio"]:
         step("Cutting silences / dead air")
+        job_progress.start("cut")
+        job_progress.part(0, 0.05)
         speech = intersect(find_speech_segments(src, orig_dur, a.silence_db,
                                                 a.min_silence, 0.12), keep)
         if speech and sum(e - s for s, e in speech) < sum(y - x for x, y in keep) - 0.5:
             segs = speech
         else:
             print("    no meaningful silence found")
-    work_src = src
+    work_src, cut_done = src, False
     if edited or segs is not keep:
         work_src = workdir / "cut.mp4"
-        cut_silences(src, work_src, segs, meta["audio"])
+        cut_key = [file_key(src), [[round(x, 3), round(y, 3)] for x, y in segs]]
+        cut_done = work_src.exists() and load_json(workdir / "cut.json") == cut_key
+    if not cut_done:                 # after a stop, the disk already holds the cut and some videos
+        need = (full_secs + short_secs) * min(out_cap(src_rate), 10e6) / 8
+        if work_src != src:
+            need += sum(y - x for x, y in segs) * min(cut_cap(src_rate), 15e6 * max(
+                1.0, meta["w"] * meta["h"] / (1920 * 1080))) / 8
+            if work_src.exists():    # an old one: it is replaced, so its space comes back
+                need -= work_src.stat().st_size
+        check_space(outdir, need)
+    if work_src != src:
+        if cut_done:
+            print("    already cut before the last stop - carrying on from there")
+        else:
+            for old in ("cut.json", "words.json", "made.json"):
+                (workdir / old).unlink(missing_ok=True)
+            job_progress.start("cut")
+            job_progress.part(0.05, 1)
+            cut_silences(src, work_src, segs, meta["audio"], cut_cap(src_rate))
+            (workdir / "cut.json").write_text(json.dumps(cut_key), encoding="utf-8")
         meta = probe(work_src)
+        meta["rate"] = src_rate
         print(f"    removed {orig_dur - meta['dur']:.1f}s -> {meta['dur']:.1f}s")
 
     # 2. transcription
     words, sentences = [], []
+    rough = False                    # speech the model only half understands
     if meta["audio"]:
+        job_progress.start("speech")
         step(f"Transcribing speech ({lang['label']}; first run downloads the model)")
-        words, _lang = transcribe(work_src, a.model, a.language, a.speech_model)
+        words_key = [file_key(work_src), a.model, a.language, a.speech_model]
+        saved = load_json(workdir / "words.json") or {}
+        if saved.get("key") == words_key:
+            words, spoken = saved["words"], saved["lang"]
+            print("    already done before the last stop")
+        else:
+            words, spoken = transcribe(work_src, a.model, a.language, a.speech_model)
+            (workdir / "words.json").write_text(json.dumps(
+                {"key": words_key, "words": words, "lang": spoken}, default=float), encoding="utf-8")
+        rough = lang["code"] == "auto" and (spoken in ROUGH_LANGS or spoken.endswith("?"))
         sentences = sentences_from_words(words)
         if words:
             def srt_t(t):
@@ -1165,9 +1336,11 @@ def main(argv=None):
                 "\n".join(s["text"] for s in sentences), encoding="utf-8")
 
     # 3. AI plan
+    job_progress.start("moments")
     step("Choosing highlight clips and writing titles + captions")
     content = a.content
     plan = None
+    by_ai = False
     use_finder = a.shorts == "highlights" and bool(short_p) and (
         content != "talk" or not sentences)
     if use_finder:
@@ -1179,12 +1352,13 @@ def main(argv=None):
             work_src, meta["dur"], words, content, kinds, a.clips, a.clip_min, a.clip_max,
             use_ai=not a.no_ai, model=AI_MODEL, log=print, language_note=note)
         if mplan:
-            plan = mplan
+            plan, by_ai = mplan, True
             print("    moments picked by Claude after watching them")
         else:
             base = (ai_plan(sentences, meta["dur"], 0, a.clip_min, a.clip_max, want_clips=False)
-                    if sentences and not a.no_ai else None) \
-                or fallback_plan(sentences, meta["dur"], 0, a.clip_min, a.clip_max)
+                    if sentences and not a.no_ai else None)
+            by_ai = bool(base)
+            base = base or fallback_plan(sentences, meta["dur"], 0, a.clip_min, a.clip_max)
             plan = {"full": base["full"], "clips": mclips}
             print("    strongest moments picked by sound and picture")
         for c in plan["clips"]:
@@ -1196,6 +1370,7 @@ def main(argv=None):
             sentences, meta["dur"], a.clips, a.clip_min, a.clip_max,
             want_clips=(a.shorts == "highlights" and bool(short_p)))
     if plan and not use_finder:
+        by_ai = True
         print("    written by Claude")
     elif not plan:
         plan = fallback_plan(sentences, meta["dur"], a.clips, a.clip_min, a.clip_max)
@@ -1208,11 +1383,14 @@ def main(argv=None):
                              for s, e in action_clips(work_src, meta["dur"], a.clips,
                                                       a.clip_min, a.clip_max)]
     plan = clean_plan(plan, meta["dur"], a.clip_max)
+    if rough and not by_ai:
+        print("    the speech was hard to understand - using plain titles, not its words")
+        plain_titles(plan, content)
     if a.shorts == "parts":
         # never longer than the strictest chosen platform, so no part gets trimmed
         limits = [PLATFORMS[p][3] for p in short_p if PLATFORMS[p][3]]
         part_max = min([a.clip_max] + limits)
-        plan = parts_plan(plan, meta["dur"], sentences, words, part_max)
+        plan = parts_plan(plan, meta["dur"], sentences, words, part_max, quote=by_ai or not rough)
         print(f"    whole video {meta['dur']:.0f}s -> {len(plan['clips'])} part(s) "
               f"of up to {part_max:.0f}s each")
 
@@ -1263,6 +1441,7 @@ def main(argv=None):
     if content in ("gameplay",) and not a.no_tracking:
         print("\n==> Gameplay: no face tracking (the whole game picture is kept, on a blurred background)")
     elif not a.no_tracking:
+        job_progress.start("faces")
         step("Tracking the speaker's face")
         track = smooth_track(track_faces(work_src), meta["dur"])
         print("    face found - smart reframing on" if track
@@ -1292,6 +1471,7 @@ def main(argv=None):
     # voiceover (Kokoro): a WAV per video, laid over its start
     voices = {}
     if a.voiceover != "none":
+        job_progress.start("voice")
         step("Recording the AI voiceover (Kokoro)")
         try:
             import voiceover as vo
@@ -1336,16 +1516,33 @@ def main(argv=None):
             out.append((rep, ps, tag, label))
         return out
 
+    def secs_of(ps, length):         # how long a file will be: its share of the bar
+        return min([length] + [PLATFORMS[p][3] for p in ps if PLATFORMS[p][3]])
+
+    # now the exact number and length of the files is known
+    per = [shape_groups(short_p, c["end"] - c["start"]) for c in plan["clips"]] if short_p else []
+    short_secs = sum(secs_of(ps, c["end"] - c["start"])
+                     for c, gs in zip(plan["clips"], per) for _r, ps, _t, _l in gs)
+    job_progress.weigh("shorts", 0.75 * short_secs)
+
     # 5. full-length versions
     if full_p:
         groups = shape_groups(full_p, meta["dur"])
+        full_secs = sum(secs_of(ps, meta["dur"]) for _r, ps, _t, _l in groups)
+        job_progress.weigh("full", 0.75 * full_secs)
+        job_progress.start("full")
+        made_secs = 0.0
         step(f"Rendering FULL video ({len(groups)} file{'s' if len(groups) > 1 else ''}, "
              f"for {len(full_p)} platform{'s' if len(full_p) > 1 else ''})")
         (outdir / "FULL").mkdir(exist_ok=True)
         title = None if a.no_title else plan["full"]["on_screen_title"]
         plan["full"]["files"] = {}
-        for rep, ps, tag, label in groups:
+        for n, (rep, ps, tag, label) in enumerate(groups, 1):
             out = outdir / "FULL" / f"{src.stem}_FULL_{tag}.mp4"
+            secs = secs_of(ps, meta["dur"])
+            job_progress.part(made_secs / full_secs, (made_secs + secs) / full_secs,
+                              f"{n} of {len(groups)}")
+            made_secs += secs
             render(rep, work_src, meta, 0.0, meta["dur"], track, words, title, 5.0,
                    workdir, out, captions, music, brand, a.caption_style,
                    voice=voices.get("full"), fmt_label=label)
@@ -1355,8 +1552,9 @@ def main(argv=None):
 
     # 6. short clips
     if short_p and plan["clips"]:
-        per = [shape_groups(short_p, c["end"] - c["start"]) for c in plan["clips"]]
         n_files = sum(len(g) for g in per)
+        job_progress.start("shorts")
+        made_secs, n = 0.0, 0
         step(f"Rendering {len(plan['clips'])} SHORT clips -> {n_files} files "
              f"(each shape made once and shared by your platforms)")
         (outdir / "SHORTS").mkdir(exist_ok=True)
@@ -1366,6 +1564,10 @@ def main(argv=None):
             c["files"] = {}
             for rep, ps, tag, label in groups:
                 out = outdir / "SHORTS" / f"short{i}_{safe_name(c['title'], 30)}_{tag}.mp4"
+                secs, n = secs_of(ps, c["end"] - c["start"]), n + 1
+                job_progress.part(made_secs / short_secs, (made_secs + secs) / short_secs,
+                                  f"{n} of {n_files}")
+                made_secs += secs
                 render(rep, work_src, meta, c["start"], c["end"], track, words, title,
                        3.5, workdir, out, captions, music, brand, a.caption_style,
                        voice=voices.get(f"clip{i}"), fmt_label=label)

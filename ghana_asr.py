@@ -21,6 +21,8 @@ import threading
 import urllib.request
 from pathlib import Path
 
+import job_progress
+
 MODEL_URL = ("https://github.com/adamu3k/ai-social-video-editor/releases/download/"
              "models-v1/{name}")
 FILES = ("khaya_int8.onnx", "khaya_vocab.json")
@@ -150,6 +152,7 @@ def transcribe(src, language="Ga", log=print):
     lang_id = LANGUAGE_MAP[language]
     done_at = 0
     for a, b in _chunks(audio):
+        job_progress.tick(a / max(len(audio), 1))
         seg = audio[a:b]
         if len(seg) < SR * 0.5 or np.sqrt((seg ** 2).mean()) < 1e-3:
             continue

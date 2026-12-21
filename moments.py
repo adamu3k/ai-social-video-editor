@@ -34,6 +34,8 @@ import os
 import re
 import subprocess
 
+import job_progress
+
 HOP = 0.5                    # seconds per timeline row
 SR = 16000
 FRAME = 1024
@@ -147,6 +149,7 @@ def audio_timeline(src, dur, log=print):
         harm[fi:fi + n] = seg[np.arange(n), best] / (ac[:, 0] + 1e-9)
         pitch[fi:fi + n] = SR / (best + lag_lo)
         fi += n
+        job_progress.tick(fi / nfr)
         buf = buf[n * FHOP:]
     p.stdout.close()
     p.wait()
@@ -233,6 +236,7 @@ def video_timeline(src, dur, log=print, fast=None):
                 cut[i] = 0.5 * np.abs(h - prev_h).sum()
         prev, prev_h = f, h
         i += 1
+        job_progress.tick(i / rows)
     p.stdout.close()
     p.wait()
     flash = np.maximum(0, bright - _smooth(bright, 9))
@@ -625,7 +629,9 @@ def find(src, dur, words, content="auto", kinds=None, n_clips=3, clip_min=20, cl
          use_ai=True, model="claude-sonnet-5-5", log=print, language_note="", visual=True):
     """Returns (plan_or_None, clips, content). plan has 'full' when Claude ran."""
     log("    listening for singing, crowd, laughter, shouting and action...")
+    job_progress.part(0, 0.5)
     atl = audio_timeline(src, dur, log)
+    job_progress.part(0.5, 0.9)
     vtl = None
     if visual:
         log("    watching for motion, scene changes and flashes...")

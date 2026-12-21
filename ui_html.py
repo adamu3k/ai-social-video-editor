@@ -540,23 +540,14 @@ async function start(){
   if(!r.ok){ alert(r.error); return; }
   $('go').disabled=true; $('review').disabled=true; $('openProj').disabled=true; $('openf').disabled=true;
   $('status').className='status'; $('status').textContent='Working... (the first run downloads the speech model, ~0.5 GB)';
-  $('bar').style.width='3%'; clearInterval(timer); timer=setInterval(poll,700);
+  $('bar').style.width='1%'; clearInterval(timer); timer=setInterval(poll,700);
 }
-function progress(log){
-  let total=0,m;
-  if(m=log.match(/Rendering FULL video \((\d+) file/)) total+=+m[1];
-  if(m=log.match(/SHORT clips -> (\d+) file/)) total+=+m[1];
-  const done=(log.match(/\[ok\]/g)||[]).length;
-  const stages=['Trimming','Cutting silences','Transcribing','Finding the best','Choosing highlight','Tracking','Recording the AI voice'];
-  let pre=0; stages.forEach((s,i)=>{ if(log.includes(s)) pre=(i+1)*4; });
-  if(!total) return {pct:pre, text:'Analysing the video...'};
-  return {pct:20+80*done/total, text:`Rendering videos: ${done} of ${total} done`};
-}
+function jobText(s){ return `${Math.floor(s.pct)}% done. ${s.text}`; }
 async function poll(){
   const s=await pywebview.api.poll();
   const log=$('log'); const atEnd=log.scrollTop+log.clientHeight>=log.scrollHeight-20;
   log.textContent=s.log; if(atEnd) log.scrollTop=log.scrollHeight;
-  if(s.running){ const p=progress(s.log); $('bar').style.width=Math.max(3,p.pct)+'%'; $('status').textContent=p.text; return; }
+  if(s.running){ $('bar').style.width=Math.max(1,s.pct)+'%'; $('status').textContent=jobText(s); return; }
   if(s.done){ clearInterval(timer); $('go').disabled=false;
     if(s.error){ $('status').className='status err'; $('status').textContent='Problem: '+s.error; }
     else { $('bar').style.width='100%'; $('status').className='status ok'; $('status').textContent='Done! Review and approve your posts.';
@@ -753,7 +744,7 @@ async function refresh(){ const s=await pywebview.api.get_settings();
 // the job in the sidebar and on the dashboard
 setInterval(async()=>{ if(!window.pywebview||!pywebview.api) return; const s=await pywebview.api.poll(); const run=s.running;
   $('sideJob').style.display=run?'block':'none'; $('dashJob').style.display=run?'block':'none';
-  if(run){ const p=progress(s.log); $('sideBar').style.width=$('dashJobBar').style.width=Math.max(3,p.pct)+'%'; $('sideTxt').textContent=$('dashJobTxt').textContent=p.text; } },1500);
+  if(run){ $('sideBar').style.width=$('dashJobBar').style.width=Math.max(1,s.pct)+'%'; $('sideTxt').textContent=$('dashJobTxt').textContent=jobText(s); } },1500);
 
 window.addEventListener('pywebviewready', async ()=>{
   while(!CH) await new Promise(r=>setTimeout(r,50));

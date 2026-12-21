@@ -54,6 +54,7 @@ try:                                   # the server version has no window
     import webview                     # noqa: E402
 except Exception:                      # pragma: no cover
     webview = None
+import job_progress                    # noqa: E402
 import social_editor                   # noqa: E402
 import languages                       # noqa: E402
 import moments                         # noqa: E402
@@ -226,22 +227,6 @@ class LogSink(io.TextIOBase):
 
     def flush(self):
         pass
-
-def progress_of(log):
-    """Percent done, read from the editor's log (same rule as the page's bar)."""
-    import re
-    total = 0
-    m = re.search(r"Rendering FULL video \((\d+) file", log)
-    if m:
-        total += int(m.group(1))
-    m = re.search(r"SHORT clips -> (\d+) file", log)
-    if m:
-        total += int(m.group(1))
-    if not total:
-        stages = ["Trimming", "Cutting silences", "Transcribing", "Finding the best",
-                  "Choosing highlight", "Tracking", "Recording the AI voice"]
-        return max([0] + [(i + 1) * 3 for i, st in enumerate(stages) if st in log])
-    return int(20 + 80 * log.count("[ok]") / total)
 
 # ---- the API the page calls ---------------------------------------------------
 
@@ -724,6 +709,7 @@ class Api:
         save_settings(self._settings)
         import time as _t
         import uuid
+        job_progress.reset()
         self._job.update(running=True, done=False, error="", folder="", log="",
                          id=uuid.uuid4().hex[:12], started=_t.time(), finished=None,
                          video=video, callback=(opts.get("callback_url") or "").strip())
@@ -758,14 +744,15 @@ class Api:
                                                "started", "finished", "video")}
             if log:
                 j["log"] = self._job["log"]
-            j["progress"] = progress_of(self._job["log"]) if j["running"] else (100 if j["done"] and not j["error"] else 0)
+            j["progress"] = int(job_progress.snapshot()["pct"]) if j["running"] else (100 if j["done"] and not j["error"] else 0)
         j["status"] = ("running" if j["running"] else "failed" if j["error"]
                        else "done" if j["done"] else "idle")
         return j
 
     def poll(self):
         with self._job["lock"]:
-            return {k: self._job[k] for k in ("running", "log", "done", "error", "folder")}
+            r = {k: self._job[k] for k in ("running", "log", "done", "error", "folder")}
+        return {**r, **job_progress.snapshot()}
 
     # approval
     def open_approval(self, folder):
